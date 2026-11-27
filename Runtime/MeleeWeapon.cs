@@ -83,6 +83,10 @@ namespace Cleave
         [Tooltip("What kind of damage a charged attack does. Empty = none.")]
         [SerializeField] GameplayTag chargedDamageType;
 
+        [Header("Blocking")]
+        [Tooltip("How it guards when held up to block with no shield (a Blocker on the player). Empty = it can't block.")]
+        [SerializeField] BlockProfile blockProfile;
+
         [Header("Stamina")]
         [Min(0f)] [SerializeField] float staminaCost = 6f;
         [Tooltip("Cost of a fully charged attack.")]
@@ -138,6 +142,11 @@ namespace Cleave
         public float Arc => arc;
         public float ThrustReachBonus => thrustReachBonus;
         public Vector2 SpinArc => spinArc;
+        public BlockProfile BlockProfile
+        {
+            get => blockProfile;
+            set => blockProfile = value;
+        }
         public float StaminaCost => staminaCost;
         public float ChargedStaminaCost => chargedStaminaCost;
         public Vector3 HoldOffset => holdOffset;

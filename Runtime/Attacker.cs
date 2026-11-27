@@ -72,6 +72,7 @@ namespace Cleave
         readonly NetworkVariable<bool> windingUp = new(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
 
         TagHolder tags;
+        Blocker blocker;
         bool attackingTagAdded;
         WeaponView view;
         MeleeWeapon weapon;
@@ -120,6 +121,19 @@ namespace Cleave
         public event Action<Collider, Vector3, bool> Contact;
 
         public Transform Aim => aim != null ? aim : transform;
+
+        /// <summary>What the held weapon (and a Blocker's shield) floats in, under Aim.</summary>
+        public Transform WeaponAnchor => weaponAnchor;
+
+        /// <summary>0..1 how far the current attack is through its swing and recovery together (1 when idle, 0 while
+        /// winding up). A Blocker lets the guard come up near the end of it.</summary>
+        public float AttackDone => BlockMath.AttackDone(phase, Time.time - phaseStart, spec.Duration, spec.Recovery);
+
+        /// <summary>Every machine (a Blocker sets these): 0..1 how far the idle weapon is moved to Guard Pose.</summary>
+        public float GuardBlend { get; set; }
+
+        /// <summary>Where the weapon is held while guarding (from the eyes), with Guard Blend.</summary>
+        public WeaponPose GuardPose { get; set; }
         public AttackPhase Phase => phase;
         public MeleeWeapon Weapon => weapon;
         public WeaponView Held => view;
@@ -154,6 +168,7 @@ namespace Cleave
         void Awake()
         {
             tags = GetComponent<TagHolder>();
+            blocker = GetComponent<Blocker>();
             if (weaponAnchor == null)
             {
                 weaponAnchor = new GameObject("Weapon Anchor").transform;
@@ -231,7 +246,7 @@ namespace Cleave
             bool trigger = TriggerHeld;
             bool pressed = trigger && !lastTrigger;
             lastTrigger = trigger;
-            bool blocked = Suppressed || !CanAttack || weapon == null;
+            bool blocked = Suppressed || !CanAttack || weapon == null || (blocker != null && !blocker.AllowsAttack);
 
             if (blocked && phase == AttackPhase.WindingUp) DropAttack();
             if (pressed && !blocked)
@@ -576,6 +591,7 @@ namespace Cleave
                 default:
                     float t = Time.time;
                     idle.Position += new Vector3(Mathf.Sin(t * 1.3f), Mathf.Sin(t * 2.1f) * 0.7f, 0f) * idleSway;
+                    if (GuardBlend > 0f) return WeaponPose.Lerp(idle, GuardPose, GuardBlend);
                     return idle;
             }
         }

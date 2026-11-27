@@ -1,0 +1,324 @@
+using System;
+using System.Collections.Generic;
+using GameplayTags;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace Cleave
+{
+    /// <summary>Where a Blocker's guard is.</summary>
+    public enum GuardPhase : byte
+    {
+        Down,
+        /// <summary>Coming up (the profile's Raise Time). Stops nothing yet.</summary>
+        Raising,
+        Up,
+        /// <summary>Inside the parry window.</summary>
+        Parrying,
+        /// <summary>After a parry (landed or missed) or a broken guard: down, and can't come up until it ends.</summary>
+        Recovering,
+    }
+
+    /// <summary>
+    /// Lets a networked player block and parry, next to their Attacker. Nothing here reads input: the owner's input
+    /// code sets <see cref="GuardHeld"/> every frame, and pressing the Attacker's trigger while the guard is up parries
+    /// instead of swinging. The guard is the held shield (<see cref="HoldShield"/>, every machine) or, without one, the
+    /// held weapon's Block Profile; with neither there is no guard.
+    ///
+    /// The guard only comes up once the last attack is done, or within Interrupt Window of its end; attacking waits
+    /// the same way for a parry's recovery. While it is up, a hit from in front at the right height is blocked (part
+    /// of it, for stamina); while parrying, it is stopped (up to the profile's cap). Hits are resolved on the owner,
+    /// who spends their own health and stamina: call <see cref="Resolve"/> with each hit before applying it. The
+    /// server can work out the damage type's share with <see cref="ShareFor"/> and send it along.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [RequireComponent(typeof(Attacker))]
+    public class Blocker : NetworkBehaviour
+    {
+        [Tooltip("The eyes the guard covers from. Empty = the Attacker's Aim.")]
+        [SerializeField] Transform aim;
+        [Tooltip("The guard can come up this fraction from the end of an attack (its swing and recovery), and an attack can start this fraction from the end of a parry's recovery.")]
+        [Range(0f, 1f)] [SerializeField] float interruptWindow = 0.25f;
+        [Tooltip("How quickly a shield follows its pose.")]
+        [Min(1f)] [SerializeField] float follow = 22f;
+
+        [Header("Tags")]
+        [Tooltip("Optional. Held on every machine while the guard is up or parrying.")]
+        [SerializeField] GameplayTag guardingTag;
+        [Tooltip("Holding any of these (or their children) drops the guard: knocked out, dead...")]
+        [SerializeField] List<GameplayTag> blockedBy = new List<GameplayTag>();
+
+        readonly NetworkVariable<GuardPhase> synced = new(GuardPhase.Down, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+        Attacker attacker;
+        TagHolder tags;
+        bool guardingTagAdded;
+        ShieldView shield;
+        GuardPhase phase;
+        float phaseStart;
+        bool lastTrigger;
+        WeaponPose shown;
+        bool hasShown;
+
+        /// <summary>Owner: is the block button down this frame? Set it every frame from input.</summary>
+        public bool GuardHeld { get; set; }
+
+        /// <summary>Owner: while true the guard stays down (carrying something, a menu open...).</summary>
+        public bool Suppressed { get; set; }
+
+        /// <summary>Owner: pays stamina for a block or a parry. False = it can't be paid (a block breaks, a parry
+        /// doesn't start).</summary>
+        public Func<float, bool> PayStamina { get; set; }
+
+        /// <summary>Owner: asked before the guard comes up. False = it doesn't.</summary>
+        public Func<bool> CanStart { get; set; }
+
+        /// <summary>Owner: a hit met the guard (blocked, parried or broke it). For sounds, sparks and screen shake.</summary>
+        public event Action<BlockResult> Resolved;
+
+        /// <summary>Every machine: a hit met this player's guard (blocked, parried or broke it).</summary>
+        public event Action<BlockOutcome> Deflected;
+
+        public GuardPhase Phase => phase;
+        public ShieldView Shield => shield;
+        public Transform Aim => aim != null ? aim : attacker.Aim;
+
+        /// <summary>What guards: the shield's profile, else the weapon's. Null = no guard.</summary>
+        public BlockProfile Profile => shield != null && shield.Profile != null ? shield.Profile : attacker.Weapon != null ? attacker.Weapon.BlockProfile : null;
+
+        /// <summary>The guard is up or parrying (it stops hits).</summary>
+        public bool IsGuarding => phase == GuardPhase.Up || phase == GuardPhase.Parrying;
+
+        /// <summary>Seconds since the guard's phase last changed.</summary>
+        public float PhaseTime => Time.time - phaseStart;
+
+        /// <summary>Owner: may the Attacker start an attack? Not while the guard is up (attacking parries) or until
+        /// near the end of a parry's recovery.</summary>
+        public bool AllowsAttack
+        {
+            get
+            {
+                switch (phase)
+                {
+                    case GuardPhase.Down: return true;
+                    case GuardPhase.Recovering:
+                        float recovery = Profile != null ? Profile.ParryRecovery : 0f;
+                        return PhaseTime >= recovery * (1f - interruptWindow);
+                    default: return false;
+                }
+            }
+        }
+
+        /// <summary>False while the player has a Blocked By tag.</summary>
+        public bool CanBlock
+        {
+            get
+            {
+                if (tags == null) return true;
+                foreach (GameplayTag tag in blockedBy)
+                    if (tags.Has(tag)) return false;
+                return true;
+            }
+        }
+
+        /// <summary>Any machine: the share of damage of <paramref name="type"/> the current guard would stop (0 with
+        /// no guard). The server sends it to the owner with the hit.</summary>
+        public float ShareFor(GameplayTag type) => Profile != null ? Profile.ShareFor(type) : 0f;
+
+        void Awake()
+        {
+            attacker = GetComponent<Attacker>();
+            tags = GetComponent<TagHolder>();
+        }
+
+        public override void OnNetworkSpawn()
+        {
+            if (!IsOwner) synced.OnValueChanged += OnSyncedChanged;
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            synced.OnValueChanged -= OnSyncedChanged;
+        }
+
+        /// <summary>
+        /// Every machine: puts a shield's floating prefab in the off hand (an instance of it, without its colliders and
+        /// rigidbodies), or takes the current one away with null. Drops the guard. Returns the instance.
+        /// </summary>
+        public ShieldView HoldShield(ShieldView prefab)
+        {
+            if (IsSpawned && IsOwner) SetPhase(GuardPhase.Down);
+            if (shield != null) Destroy(shield.gameObject);
+            shield = null;
+            hasShown = false;
+            if (prefab == null) return null;
+
+            Transform anchor = attacker.WeaponAnchor != null ? attacker.WeaponAnchor : Aim;
+            shield = Instantiate(prefab, anchor, false);
+            shield.name = prefab.name;
+            foreach (Joint joint in shield.GetComponentsInChildren<Joint>(true)) DestroyImmediate(joint);
+            foreach (Collider collider in shield.GetComponentsInChildren<Collider>(true)) DestroyImmediate(collider);
+            foreach (Rigidbody body in shield.GetComponentsInChildren<Rigidbody>(true)) DestroyImmediate(body);
+            if (shield.Profile == null) Debug.LogWarning($"Cleave: '{prefab.name}' has no Block Profile on its Shield View, so it can't block.", prefab);
+            else
+            {
+                shown = shield.Profile.RestPose;
+                hasShown = true;
+                shield.transform.SetLocalPositionAndRotation(shown.Position, shown.Rotation);
+            }
+            return shield;
+        }
+
+        void Update()
+        {
+            if (!IsSpawned) return;
+            if (IsOwner) UpdateOwner();
+            UpdateTag();
+        }
+
+        // ---- Owner ----
+
+        void UpdateOwner()
+        {
+            bool trigger = attacker.TriggerHeld;
+            bool pressed = trigger && !lastTrigger;
+            lastTrigger = trigger;
+            BlockProfile profile = Profile;
+            bool held = GuardHeld && !Suppressed && CanBlock && profile != null;
+
+            switch (phase)
+            {
+                case GuardPhase.Down:
+                    // A wind-up is dropped for the guard; a swing has to (nearly) finish first.
+                    if (held && (attacker.Phase == AttackPhase.WindingUp || attacker.AttackDone >= 1f - interruptWindow)
+                        && (CanStart == null || CanStart()))
+                    {
+                        attacker.CancelWindUp();
+                        SetPhase(GuardPhase.Raising);
+                    }
+                    break;
+                case GuardPhase.Raising:
+                    if (!held) SetPhase(GuardPhase.Down);
+                    else if (PhaseTime >= profile.RaiseTime) SetPhase(GuardPhase.Up);
+                    break;
+                case GuardPhase.Up:
+                    if (!held) SetPhase(GuardPhase.Down);
+                    else if (pressed && (PayStamina == null || PayStamina(profile.ParryStamina))) SetPhase(GuardPhase.Parrying);
+                    break;
+                case GuardPhase.Parrying:
+                    // Missed: the guard is down while it comes back.
+                    if (profile == null || PhaseTime >= profile.ParryWindow) SetPhase(GuardPhase.Recovering);
+                    break;
+                case GuardPhase.Recovering:
+                    if (profile == null || PhaseTime >= profile.ParryRecovery) SetPhase(GuardPhase.Down);
+                    break;
+            }
+        }
+
+        void SetPhase(GuardPhase next)
+        {
+            if (next == phase) return;
+            phase = next;
+            phaseStart = Time.time;
+            if (IsSpawned && IsOwner) synced.Value = next;
+        }
+
+        /// <summary>
+        /// Owner: puts a hit through the guard. <paramref name="share"/> is the fraction a block stops (from
+        /// <see cref="ShareFor"/>, for the hit's damage type), <paramref name="point"/> where it lands and
+        /// <paramref name="from"/> where it comes from (the attacker). Returns what still comes through; apply that
+        /// instead of the hit. A parry or a broken guard puts the guard down for the profile's Parry Recovery.
+        /// </summary>
+        public BlockResult Resolve(float damage, float share, Vector3 point, Vector3 from)
+        {
+            BlockProfile profile = Profile;
+            if (!IsGuarding || profile == null) return BlockResult.Through(damage);
+            Transform eyes = Aim;
+            if (!BlockMath.Covers(eyes.position, eyes.forward, from, point, profile.GuardAngle, profile.CoversAbove, profile.CoversBelow))
+                return BlockResult.Through(damage);
+
+            BlockResult result = phase == GuardPhase.Parrying
+                ? BlockMath.Parry(profile, damage)
+                : BlockMath.Block(profile, damage, share, PayStamina);
+            if (result.Outcome != BlockOutcome.Blocked) SetPhase(GuardPhase.Recovering);
+            Resolved?.Invoke(result);
+            Deflected?.Invoke(result.Outcome);
+            DeflectedRpc(result.Outcome);
+            return result;
+        }
+
+        [Rpc(SendTo.NotMe)]
+        void DeflectedRpc(BlockOutcome outcome) => Deflected?.Invoke(outcome);
+
+        void OnSyncedChanged(GuardPhase previous, GuardPhase current)
+        {
+            phase = current;
+            phaseStart = Time.time;
+        }
+
+        void UpdateTag()
+        {
+            if (guardingTag == null || tags == null) return;
+            bool guarding = IsGuarding;
+            if (guarding == guardingTagAdded) return;
+            guardingTagAdded = guarding;
+            if (guarding) tags.Add(guardingTag);
+            else tags.Remove(guardingTag);
+        }
+
+        // ---- Look ----
+
+        /// <summary>0..1 how far up the guard is drawn (it eases up while raising and drops at once when lowered).</summary>
+        public float Raised
+        {
+            get
+            {
+                BlockProfile profile = Profile;
+                switch (phase)
+                {
+                    case GuardPhase.Raising: return SwingMath.Smooth(profile != null && profile.RaiseTime > 0f ? PhaseTime / profile.RaiseTime : 1f);
+                    case GuardPhase.Up:
+                    case GuardPhase.Parrying: return 1f;
+                    default: return 0f;
+                }
+            }
+        }
+
+        // Forward push of a parry: out and back over the window.
+        float Push()
+        {
+            BlockProfile profile = Profile;
+            if (phase != GuardPhase.Parrying || profile == null) return 0f;
+            float t = profile.ParryWindow > 0f ? Mathf.Clamp01(PhaseTime / profile.ParryWindow) : 1f;
+            return Mathf.Sin(t * Mathf.PI) * profile.ParryPush;
+        }
+
+        void LateUpdate()
+        {
+            BlockProfile profile = Profile;
+            float raised = Raised;
+            float push = Push();
+            bool weaponGuards = shield == null && profile != null;
+            attacker.GuardBlend = weaponGuards ? raised : 0f;
+            if (weaponGuards)
+            {
+                WeaponPose guard = profile.GuardPose;
+                guard.Position += Vector3.forward * push;
+                attacker.GuardPose = guard;
+            }
+
+            if (shield == null || shield.Profile == null) return;
+            WeaponPose target = WeaponPose.Lerp(shield.Profile.RestPose, shield.Profile.GuardPose, raised);
+            target.Position += Vector3.forward * push;
+            shown = hasShown ? WeaponPose.Lerp(shown, target, 1f - Mathf.Exp(-follow * Time.deltaTime)) : target;
+            hasShown = true;
+            shield.transform.SetLocalPositionAndRotation(shown.Position, shown.Rotation);
+        }
+
+        public override void OnDestroy()
+        {
+            if (guardingTagAdded && tags != null) tags.Remove(guardingTag);
+            base.OnDestroy();
+        }
+    }
+}

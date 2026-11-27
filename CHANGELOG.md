@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0
+
+- Blocking and parrying. A Blocker next to the Attacker holds a guard up while `GuardHeld` is set (owner input);
+  pressing the attack while it is up parries instead of swinging. The guard is a shield held with
+  `Blocker.HoldShield` (a ShieldView prefab) or, without one, the weapon's new Block Profile.
+- Block Profile asset: Blocked Share (overridable per damage type, nearest parent tag wins), Max Blocked, stamina
+  per damage stopped, knockback kept on blocks; Parry Window, flat Parry Stamina, Max Parried, Parry Recovery (guard
+  down after a parry or a broken guard); Raise Time; Guard Angle and the height it covers above and below the eyes
+  (low hits need a crouch); guard and rest poses.
+- The guard waits for the last attack to finish, or comes up within Interrupt Window of its end (a wind-up is
+  dropped); attacking waits for a parry's recovery the same way.
+- Hits are resolved on the owner: `Blocker.Resolve(damage, share, point, from)` returns what comes through
+  (BlockResult); `Blocker.ShareFor(type)` gives the server the damage type's share to send along. Caps mean a huge
+  hit still gets through.
+- Attacker: `WeaponAnchor`, `AttackDone`, `GuardBlend` / `GuardPose` (set by the Blocker).
+
 ## 0.8.0
 
 - Damage types: Melee Weapon has a Quick Damage Type and a Charged Damage Type (Gameplay Tags, such as Damage.Slash

@@ -19,6 +19,9 @@ weapon floats in front of the view and is swung procedurally.
 | **Attacker** | On the player root (with a NetworkObject). Holds a Weapon View in front of Aim and runs attacks. |
 | **Hittable** | On anything swings can land on (with a NetworkObject). The server raises `Struck(MeleeHit)`; your code spends health, flinches, breaks. Optionally knocks its Rigidbody back. |
 | **Training Dummy** | Next to a Hittable: rocks when hit and keeps a tally. |
+| **Block Profile** (Create > Cleave > Block Profile) | How a shield, or a weapon held up to block, guards: share of damage stopped (per damage type too), the most one block stops, stamina per damage stopped, parry window, flat parry stamina, the most a parry stops, recovery after a parry, raise time, the angle and heights it covers, and its poses. |
+| **Shield View** | The root of a shield's floating prefab, pointing to its Block Profile. Handle at the origin, face toward +Z. |
+| **Blocker** | Next to the Attacker. Holds the guard up, parries, and resolves hits against it on the owner. |
 
 ## How an attack goes
 
@@ -42,6 +45,21 @@ Nothing in Cleave reads input or knows your inventory.
   returns the instance, for adding your own components (a print style, say).
 - Optional: `PayStamina = cost => ...`, `CanStart = () => ...`, `DamageMultiplier`, `SpeedMultiplier` and
   `CanSprint` for your movement, the `Swung` and `Contact` events for sounds and effects, Blocked By tags.
+
+## Blocking and parrying
+
+- Every frame on the owner: `blocker.GuardHeld = blockButton.IsPressed()`. The Attacker's trigger, pressed while the
+  guard is up, parries. Set `Suppressed`, `PayStamina` and `CanStart` like the Attacker's.
+- On every machine, when the off hand changes: `blocker.HoldShield(shieldViewPrefab)` (null for none). Without a
+  shield the weapon's Block Profile guards; with neither there is no guard.
+- The guard comes up over Raise Time once the last attack is done (or within Interrupt Window of its end). While it
+  is up, a hit from in front (Guard Angle) between Covers Below and Covers Above of the eyes is blocked: Blocked
+  Share of it, at most Max Blocked, for stamina; the push still comes through. Pressing attack opens the Parry
+  Window (flat Parry Stamina): a hit in it is stopped, at most Max Parried. Afterwards, landed or missed, the guard
+  is down for Parry Recovery, and attacks wait for it too.
+- Hits: on the server, `blocker.ShareFor(damageType)` and send it with the hit to the owner, who calls
+  `blocker.Resolve(damage, share, point, from)` and applies the BlockResult instead (its Damage, and Knockback as a
+  multiplier on the push). The caps mean a big enough hit still gets through.
 
 ## Networking
 
