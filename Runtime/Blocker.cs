@@ -13,10 +13,13 @@ namespace Cleave
         /// <summary>Coming up (the profile's Raise Time). Stops nothing yet.</summary>
         Raising,
         Up,
-        /// <summary>Inside the parry window.</summary>
+        /// <summary>Inside the parry window: the guard follows through toward its hand's side of the screen.</summary>
         Parrying,
-        /// <summary>After a parry (landed or missed) or a broken guard: down, and can't come up until it ends.</summary>
+        /// <summary>After a parry, landed or missed: coming back from the follow-through (Parry Recovery). It stops
+        /// nothing until it is back, and is up again then if the block is still held.</summary>
         Recovering,
+        /// <summary>A block it couldn't pay for: down for Parry Recovery.</summary>
+        Broken,
     }
 
     /// <summary>
@@ -102,6 +105,7 @@ namespace Cleave
                 {
                     case GuardPhase.Down: return true;
                     case GuardPhase.Recovering:
+                    case GuardPhase.Broken:
                         float recovery = Profile != null ? Profile.ParryRecovery : 0f;
                         return PhaseTime >= recovery * (1f - interruptWindow);
                     default: return false;
@@ -206,10 +210,14 @@ namespace Cleave
                     else if (pressed && (PayStamina == null || PayStamina(profile.ParryStamina))) SetPhase(GuardPhase.Parrying);
                     break;
                 case GuardPhase.Parrying:
-                    // Missed: the guard is down while it comes back.
+                    // Landed or missed, it follows through, then comes back.
                     if (profile == null || PhaseTime >= profile.ParryWindow) SetPhase(GuardPhase.Recovering);
                     break;
                 case GuardPhase.Recovering:
+                    // Back from the follow-through: up again straight away if still held.
+                    if (profile == null || PhaseTime >= profile.ParryRecovery) SetPhase(held ? GuardPhase.Up : GuardPhase.Down);
+                    break;
+                case GuardPhase.Broken:
                     if (profile == null || PhaseTime >= profile.ParryRecovery) SetPhase(GuardPhase.Down);
                     break;
             }
@@ -227,7 +235,8 @@ namespace Cleave
         /// Owner: puts a hit through the guard. <paramref name="share"/> is the fraction a block stops (from
         /// <see cref="ShareFor"/>, for the hit's damage type), <paramref name="point"/> where it lands and
         /// <paramref name="from"/> where it comes from (the attacker). Returns what still comes through; apply that
-        /// instead of the hit. A parry or a broken guard puts the guard down for the profile's Parry Recovery.
+        /// instead of the hit. A parry carries on through its window either way; a broken guard is down for the
+        /// profile's Parry Recovery.
         /// </summary>
         public BlockResult Resolve(float damage, float share, Vector3 point, Vector3 from)
         {
@@ -240,7 +249,7 @@ namespace Cleave
             BlockResult result = phase == GuardPhase.Parrying
                 ? BlockMath.Parry(profile, damage)
                 : BlockMath.Block(profile, damage, share, PayStamina);
-            if (result.Outcome != BlockOutcome.Blocked) SetPhase(GuardPhase.Recovering);
+            if (result.Outcome == BlockOutcome.GuardBroken) SetPhase(GuardPhase.Broken);
             Resolved?.Invoke(result);
             Deflected?.Invoke(result.Outcome);
             DeflectedRpc(result.Outcome);
@@ -278,38 +287,43 @@ namespace Cleave
                 {
                     case GuardPhase.Raising: return SwingMath.Smooth(profile != null && profile.RaiseTime > 0f ? PhaseTime / profile.RaiseTime : 1f);
                     case GuardPhase.Up:
-                    case GuardPhase.Parrying: return 1f;
+                    case GuardPhase.Parrying:
+                    case GuardPhase.Recovering: return 1f;
                     default: return 0f;
                 }
             }
         }
 
-        // Forward push of a parry: out and back over the window.
-        float Push()
+        /// <summary>0..1 how far through a parry's follow-through the guard is drawn: out over the window, back over
+        /// Parry Recovery.</summary>
+        public float FollowThrough
         {
-            BlockProfile profile = Profile;
-            if (phase != GuardPhase.Parrying || profile == null) return 0f;
-            float t = profile.ParryWindow > 0f ? Mathf.Clamp01(PhaseTime / profile.ParryWindow) : 1f;
-            return Mathf.Sin(t * Mathf.PI) * profile.ParryPush;
+            get
+            {
+                BlockProfile profile = Profile;
+                if (profile == null) return 0f;
+                if (phase == GuardPhase.Parrying)
+                    return SwingMath.Smooth(profile.ParryWindow > 0f ? PhaseTime / profile.ParryWindow : 1f);
+                if (phase == GuardPhase.Recovering)
+                    return 1f - SwingMath.Smooth(profile.ParryRecovery > 0f ? PhaseTime / profile.ParryRecovery : 1f);
+                return 0f;
+            }
         }
 
         void LateUpdate()
         {
             BlockProfile profile = Profile;
             float raised = Raised;
-            float push = Push();
-            bool weaponGuards = shield == null && profile != null;
+            float through = FollowThrough;
+            bool weaponGuards = shield == null && profile != null && attacker.Weapon != null;
             attacker.GuardBlend = weaponGuards ? raised : 0f;
+            // A weapon is in the right hand, so it parries toward the right edge; a shield toward the left.
             if (weaponGuards)
-            {
-                WeaponPose guard = profile.GuardPose;
-                guard.Position += Vector3.forward * push;
-                attacker.GuardPose = guard;
-            }
+                attacker.GuardPose = profile.ParryPose(profile.WeaponGuardPose(attacker.Weapon.HoldOffset), 1f, through);
 
             if (shield == null || shield.Profile == null) return;
-            WeaponPose target = WeaponPose.Lerp(shield.Profile.RestPose, shield.Profile.GuardPose, raised);
-            target.Position += Vector3.forward * push;
+            WeaponPose guard = shield.Profile.ParryPose(shield.Profile.GuardPose, -1f, through);
+            WeaponPose target = WeaponPose.Lerp(shield.Profile.RestPose, guard, raised);
             shown = hasShown ? WeaponPose.Lerp(shown, target, 1f - Mathf.Exp(-follow * Time.deltaTime)) : target;
             hasShown = true;
             shield.transform.SetLocalPositionAndRotation(shown.Position, shown.Rotation);

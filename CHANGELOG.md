@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1
+
+- A weapon's guard turns where the weapon is held instead of moving across the view (Guard Offset is now added to
+  the weapon's hold position, default zero; shields still use it from the eyes).
+- Parries follow through toward the side of the screen the hand is on (right for a weapon, left for a shield),
+  landed or missed (Parry Sweep, Parry Side), then come back over Parry Recovery. That return is the downtime: the
+  guard is up again as soon as it is back if the block is still held, with no second raise.
+- A block that can't be paid for is its own phase, Broken (guard down for Parry Recovery).
+
 ## 0.9.0
 
 - Blocking and parrying. A Blocker next to the Attacker holds a guard up while `GuardHeld` is set (owner input);

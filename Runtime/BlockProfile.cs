@@ -45,7 +45,7 @@ namespace Cleave
         [Min(0f)] [SerializeField] float parryStamina = 10f;
         [Tooltip("The most damage a parry can stop. The rest comes through, with its knockback.")]
         [Min(0f)] [SerializeField] float maxParried = 30f;
-        [Tooltip("Seconds the guard is down after a parry (landed or missed), or after a block it couldn't pay for.")]
+        [Tooltip("Seconds a parry takes to come back from its follow-through to the guard, landed or missed: the guard is down until then. Also how long the guard is down after a block it couldn't pay for.")]
         [Min(0f)] [SerializeField] float parryRecovery = 0.5f;
 
         [Header("Guard")]
@@ -59,8 +59,8 @@ namespace Cleave
         [Min(0f)] [SerializeField] float coversBelow = 0.8f;
 
         [Header("Look")]
-        [Tooltip("Where it is held while guarding, from the eyes (x right, y up, z forward).")]
-        [SerializeField] Vector3 guardOffset = new Vector3(0.02f, -0.14f, 0.5f);
+        [Tooltip("Weapons: added to where the weapon is held idle (zero = it only turns, where it is). Shields: where it is held while guarding, from the eyes (x right, y up, z forward).")]
+        [SerializeField] Vector3 guardOffset = Vector3.zero;
         [Tooltip("How it is turned while guarding. For a weapon (pointing along +Y) the default holds it across the view.")]
         [SerializeField] Vector3 guardEuler = new Vector3(10f, 0f, 80f);
         [Tooltip("Degrees it is then turned about its own length (+Y) while guarding.")]
@@ -70,6 +70,10 @@ namespace Cleave
         [SerializeField] Vector3 restEuler = new Vector3(25f, 35f, 0f);
         [Tooltip("Metres it is pushed forward during a parry.")]
         [SerializeField] float parryPush = 0.12f;
+        [Tooltip("Degrees a parry turns it through, toward the side of the screen its hand is on (right for a weapon, left for a shield).")]
+        [SerializeField] float parrySweep = 100f;
+        [Tooltip("Metres a parry carries it toward that side of the screen.")]
+        [SerializeField] float parrySide = 0.22f;
 
         public float BlockedShare => blockedShare;
         public IReadOnlyList<TypeShare> ByDamageType => byDamageType;
@@ -86,8 +90,28 @@ namespace Cleave
         public float CoversAbove => coversAbove;
         public float CoversBelow => coversBelow;
         public float ParryPush => parryPush;
+        public float ParrySweep => parrySweep;
+        public float ParrySide => parrySide;
+        public Vector3 GuardOffset => guardOffset;
+        public Quaternion GuardRotation => Quaternion.Euler(guardEuler) * Quaternion.AngleAxis(guardTwist, Vector3.up);
 
-        public WeaponPose GuardPose => new WeaponPose(guardOffset, Quaternion.Euler(guardEuler) * Quaternion.AngleAxis(guardTwist, Vector3.up));
+        /// <summary>A shield's guard pose (from the eyes).</summary>
+        public WeaponPose GuardPose => new WeaponPose(guardOffset, GuardRotation);
+
+        /// <summary>A weapon's guard pose: turned where it is held (<paramref name="holdOffset"/>), plus Guard Offset.</summary>
+        public WeaponPose WeaponGuardPose(Vector3 holdOffset) => new WeaponPose(holdOffset + guardOffset, GuardRotation);
+
+        /// <summary>
+        /// <paramref name="guard"/> taken <paramref name="t"/> (0..1) of the way through a parry's follow-through,
+        /// toward <paramref name="side"/> (+1 right, -1 left): turned about the view's forward axis and carried out.
+        /// </summary>
+        public WeaponPose ParryPose(WeaponPose guard, float side, float t)
+        {
+            float push = Mathf.Sin(Mathf.Clamp01(t) * Mathf.PI * 0.5f);
+            guard.Position += new Vector3(side * parrySide * t, 0f, parryPush * push);
+            guard.Rotation = Quaternion.AngleAxis(-side * parrySweep * t, Vector3.forward) * guard.Rotation;
+            return guard;
+        }
         public WeaponPose RestPose => new WeaponPose(restOffset, Quaternion.Euler(restEuler));
 
         /// <summary>Fraction of damage of <paramref name="type"/> the guard stops: the entry for the type or its nearest
