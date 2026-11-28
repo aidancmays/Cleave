@@ -251,13 +251,35 @@ namespace Cleave
                 : BlockMath.Block(profile, damage, share, PayStamina);
             if (result.Outcome == BlockOutcome.GuardBroken) SetPhase(GuardPhase.Broken);
             Resolved?.Invoke(result);
-            Deflected?.Invoke(result.Outcome);
-            DeflectedRpc(result.Outcome);
+            OnDeflected(result.Outcome, point, from);
+            DeflectedRpc(result.Outcome, point, from);
             return result;
         }
 
         [Rpc(SendTo.NotMe)]
-        void DeflectedRpc(BlockOutcome outcome) => Deflected?.Invoke(outcome);
+        void DeflectedRpc(BlockOutcome outcome, Vector3 point, Vector3 from) => OnDeflected(outcome, point, from);
+
+        // Every machine: the guard met a hit. A block or parry is heard where the guard is (a broken guard lets the hit
+        // through, which is heard as a hit instead).
+        void OnDeflected(BlockOutcome outcome, Vector3 point, Vector3 from)
+        {
+            Deflected?.Invoke(outcome);
+            if (outcome != BlockOutcome.Blocked && outcome != BlockOutcome.Parried) return;
+            Vector3 eyes = Aim.position;
+            Vector3 toward = from - eyes;
+            Vector3 facing = toward.sqrMagnitude > 1e-6f ? toward.normalized : Aim.forward;
+            // Just in front of the eyes, toward the blow, at its height.
+            Vector3 at = eyes + facing * 0.5f;
+            at.y = Mathf.Lerp(eyes.y, point.y, 0.5f);
+            Impacts.Raise(new Impact
+            {
+                Kind = outcome == BlockOutcome.Parried ? ImpactKind.Parried : ImpactKind.Blocked,
+                Point = at,
+                Normal = facing,
+                Direction = -facing,
+                Target = gameObject,
+            });
+        }
 
         void OnSyncedChanged(GuardPhase previous, GuardPhase current)
         {

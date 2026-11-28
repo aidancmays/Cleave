@@ -23,10 +23,14 @@ namespace Cleave
     /// the owner's input code sets <see cref="TriggerHeld"/> every frame, and whatever equips weapons calls
     /// <see cref="Hold"/> on every machine with the weapon's floating prefab (a WeaponView).
     ///
-    /// The owner runs the attack, so it answers at once: it sweeps the swing through the world with sphere casts
-    /// from the eyes and tells the server what it hit; the server checks the distance and applies the hit to the
-    /// target's Hittable (and knocks loose rigidbodies about). Everyone else is told when a charge starts and when a
-    /// swing goes, and moves their copy of the floating weapon the same way.
+    /// The owner runs the attack, so it answers at once. Hits are physical: each frame of a swing the drawn blade
+    /// (the WeaponView's hilt to tip, stretched to the weapon's Reach) is swept from where it was to where it is, in
+    /// sub-steps so a fast swing can't pass through anything, and a hit lands where the blade meets a collider. A wall
+    /// stops the swing and throws it back (recoil). The owner tells the server what it hit; the server checks it
+    /// loosely and applies it to the target's Hittable (or knocks a loose rigidbody about). A Hittable with
+    /// ServerDecides is swept by the server instead, on its own copy of the swing. Everyone else is told when a
+    /// charge starts and when a swing goes, and moves their copy of the floating weapon the same way. Every blow is
+    /// raised on every machine through <see cref="Impacts"/>, for sounds and effects.
     ///
     /// Stamina: set <see cref="PayStamina"/> (owner) to pay each swing's cost; returning false cancels the swing.
     /// <see cref="CanStart"/> can refuse a wind-up (exhausted, say).
@@ -44,6 +48,18 @@ namespace Cleave
         [SerializeField] bool pushLooseBodies = true;
         [Tooltip("The server accepts hits this much further than the weapon's reach, for lag.")]
         [Min(0f)] [SerializeField] float reachTolerance = 1.5f;
+
+        [Header("Swept Blade")]
+        [Tooltip("Stretch the swept blade along its own line until its tip is the weapon's Reach from the eyes (the floating weapon is drawn small, close to the view). Off: only the blade as drawn hits.")]
+        [SerializeField] bool stretchToReach = true;
+        [Tooltip("Most degrees the blade turns between two sweeps; faster swings are cut into more sub-steps.")]
+        [Range(0.5f, 20f)] [SerializeField] float maxStepDegrees = 4f;
+        [Tooltip("A wall in the blade's way stops the swing and throws it back.")]
+        [SerializeField] bool recoilOnWalls = true;
+        [Tooltip("How far back (in swing progress) a recoil throws the weapon.")]
+        [Range(0f, 0.5f)] [SerializeField] float recoilBack = 0.12f;
+        [Tooltip("Surfaces facing up more than this (normal's y) are floors: they end the swing's hits but don't throw it back.")]
+        [Range(0f, 1f)] [SerializeField] float floorNormalY = 0.65f;
         [Tooltip("An attack pressed this long before the last one has recovered still starts once it has.")]
         [Min(0f)] [SerializeField] float queueTime = 0.25f;
 
@@ -60,7 +76,7 @@ namespace Cleave
         [Tooltip("How quickly the drawn weapon follows its pose while swinging, and otherwise.")]
         [Min(1f)] [SerializeField] float swingFollow = 45f;
         [Min(1f)] [SerializeField] float follow = 18f;
-        [Tooltip("Draw each swing's casts in the Scene view (green: a target, red: something solid).")]
+        [Tooltip("Draw each swing's swept blade in the Scene view (green: a target, red: something solid).")]
         [SerializeField] bool drawCasts;
 
         [Header("Tags")]
@@ -94,6 +110,11 @@ namespace Cleave
         WeaponPose shown;
         bool hasShown;
         readonly HashSet<Component> struck = new HashSet<Component>();
+        readonly HashSet<ulong> serverHits = new HashSet<ulong>();
+        BladeFrame lastBlade;
+        bool hasLastBlade;
+        float frozenUntil = float.NegativeInfinity;
+        WeaponPose recoverFrom;
         static readonly RaycastHit[] casts = new RaycastHit[16];
         static readonly IComparer<RaycastHit> byDistance = Comparer<RaycastHit>.Create((a, b) => a.distance.CompareTo(b.distance));
 
@@ -117,8 +138,38 @@ namespace Cleave
         public event Action<SwingSpec> Swung;
 
         /// <summary>Owner: a swing touched something. True = a target (Hittable or loose body), false = something solid
-        /// that stopped it there (a wall). For hit sounds, sparks and screen shake.</summary>
+        /// that stopped it there (a wall). For hit sounds, sparks and screen shake (or use <see cref="Impacts"/>, which
+        /// every machine hears).</summary>
         public event Action<Collider, Vector3, bool> Contact;
+
+        /// <summary>Every machine: a wall threw the swing back, at this point.</summary>
+        public event Action<Vector3> Recoiled;
+
+        /// <summary>The blade as drawn now, hilt to tip (stretched to Reach), in world space. False with no weapon.</summary>
+        public bool TryGetBlade(out BladeFrame blade)
+        {
+            blade = default;
+            if (view == null || weapon == null) return false;
+            view.Blade(out Vector3 hilt, out Vector3 tip);
+            Vector3 eye = Aim.position;
+            if (stretchToReach)
+            {
+                float reach = spec.Style == SwingStyle.Thrust && phase == AttackPhase.Swinging ? weapon.Reach + weapon.ThrustReachBonus : weapon.Reach;
+                tip = SwingMath.StretchToReach(eye, hilt, tip, reach);
+            }
+            blade = new BladeFrame(eye, hilt, tip);
+            return true;
+        }
+
+        /// <summary>Owner: holds the swing still for a moment (hitstop). Only this machine's view of it stops.</summary>
+        public void Freeze(float seconds)
+        {
+            if (seconds <= 0f) return;
+            frozenUntil = Mathf.Max(frozenUntil, Time.time + seconds);
+        }
+
+        /// <summary>The swing is held still by <see cref="Freeze"/>.</summary>
+        public bool Frozen => Time.time < frozenUntil;
 
         public Transform Aim => aim != null ? aim : transform;
 
@@ -218,6 +269,8 @@ namespace Cleave
         void Update()
         {
             if (!IsSpawned) return;
+            // Hitstop: the swing's clock stands still.
+            if (Frozen && phase == AttackPhase.Swinging) phaseStart += Time.deltaTime;
             if (IsOwner) UpdateOwner();
             else
             {
@@ -230,11 +283,23 @@ namespace Cleave
         void LateUpdate()
         {
             if (view == null || weapon == null) return;
-            WeaponPose target = TargetPose();
-            float rate = phase == AttackPhase.Swinging ? swingFollow : follow;
-            shown = hasShown ? WeaponPose.Lerp(shown, target, 1f - Mathf.Exp(-rate * Time.deltaTime)) : target;
-            hasShown = true;
-            Apply(shown);
+            if (!Frozen || phase != AttackPhase.Swinging)
+            {
+                WeaponPose target = TargetPose();
+                float rate = phase == AttackPhase.Swinging ? swingFollow : follow;
+                shown = hasShown ? WeaponPose.Lerp(shown, target, 1f - Mathf.Exp(-rate * Time.deltaTime)) : target;
+                hasShown = true;
+                Apply(shown);
+            }
+
+            // The blade is swept where it is drawn, once it has been moved this frame.
+            if (phase != AttackPhase.Swinging || !IsSpawned)
+            {
+                hasLastBlade = false;
+                return;
+            }
+            bool sweeps = IsOwner || (IsServer && Hittable.AnyServerDecides);
+            if (sweeps && !Frozen) SweepBlade();
         }
 
         void Apply(WeaponPose pose) => view.transform.SetLocalPositionAndRotation(pose.Position, pose.Rotation);
@@ -305,7 +370,7 @@ namespace Cleave
             if (alternates) nextMirrored = !nextMirrored;
             float start = SwingMath.WindUpProgress(next.Charge);
             BeginSwing(next, flip, start);
-            SwingRpc((byte)next.Style, next.Charged, next.Charge, flip, start, next.Duration, next.Recovery, next.SpinArc);
+            SwingRpc((byte)next.Style, next.Charged, next.Charge, flip, start, next.Duration, next.Recovery, next.SpinArc, next.Damage, next.Knockback);
         }
 
         static bool Alternates(SwingStyle style, bool charged) => style == SwingStyle.Spin || (style == SwingStyle.Slash && !charged);
@@ -335,6 +400,9 @@ namespace Cleave
             landed = 0;
             sweepDone = false;
             struck.Clear();
+            serverHits.Clear();
+            hasLastBlade = false;
+            frozenUntil = float.NegativeInfinity;
             Swung?.Invoke(spec);
         }
 
@@ -345,79 +413,63 @@ namespace Cleave
             float t = (Time.time - phaseStart) / Mathf.Max(0.01f, spec.Duration);
             progress = SwingMath.SwingProgress(startProgress, t);
             if (IsOwner && spec.Style == SwingStyle.Spin) Spin();
-            else if (IsOwner && !sweepDone && weapon != null) SweepBetween(lastProgress, progress);
             lastProgress = progress;
             if (t >= 1f)
             {
                 phase = AttackPhase.Recovering;
                 phaseStart = Time.time;
+                if (weapon != null) recoverFrom = Twisted(SwingMath.Swing(spec.Style, 1f, weapon.Arc, mirrored), spec.Style);
             }
         }
 
-        // Owner: turns the player on round the spin (right to left, or left to right when mirrored), sweeping
-        // level ahead as it goes. Something solid only blocks the angles it is in, not the rest of the turn.
+        // Owner: turns the player on round the spin (right to left, or left to right when mirrored). The blade, held
+        // out across the view, is swept as the body turns like any other swing.
         void Spin()
         {
             float target = Mathf.Clamp01(progress) * spec.SpinArc;
             float delta = target - spun;
             if (delta <= 0f) return;
-            bool first = spun <= 0f;
             spun = target;
             float turn = mirrored ? 1f : -1f;
             Transform body = spinBody != null ? spinBody : transform;
             body.Rotate(0f, turn * delta, 0f, Space.World);
-            if (weapon == null) return;
-
-            // Fill in the angles turned through this frame (the first frame also takes where it started from).
-            Transform eyes = Aim;
-            Vector3 ahead = Vector3.ProjectOnPlane(eyes.forward, Vector3.up);
-            if (ahead.sqrMagnitude < 1e-6f) ahead = Vector3.ProjectOnPlane(transform.forward, Vector3.up);
-            ahead.Normalize();
-            Vector3 side = Vector3.Cross(Vector3.up, ahead) * turn; // the way the turn moves
-            int steps = Mathf.Max(1, Mathf.CeilToInt(delta / 6f));
-            for (int i = first ? 0 : 1; i <= steps; i++)
-            {
-                Quaternion back = Quaternion.AngleAxis(-turn * delta * (1f - (float)i / steps), Vector3.up);
-                Vector3 direction = back * ahead;
-                Vector3 knock = (direction + back * side).normalized;
-                sweepDone = false;
-                CastAlong(direction, weapon.Reach, knock, 1f);
-            }
-            sweepDone = false;
         }
 
-        void SweepBetween(float from, float to)
+        // Owner (and the server, for targets it decides): the blade from where it was last frame to where it is now,
+        // in sub-steps, each one a sphere cast from hilt to tip.
+        void SweepBlade()
         {
-            if (spec.Style == SwingStyle.Thrust)
-            {
-                if (SwingMath.CanHit(spec.Style, to))
-                    Cast(to, (weapon.Reach + weapon.ThrustReachBonus) * Mathf.Lerp(0.7f, 1f, SwingMath.ThrustExtension(to)));
-                return;
-            }
+            if (!TryGetBlade(out BladeFrame now)) return;
+            bool canHit = !sweepDone && SwingMath.CanHit(spec.Style, progress);
+            BladeFrame before = hasLastBlade ? lastBlade : now;
+            bool first = !hasLastBlade;
+            lastBlade = now;
+            hasLastBlade = true;
+            if (!canHit) return;
 
-            // Cast every few degrees so a fast swing doesn't skip over a thin target.
-            int steps = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(to - from) * weapon.Arc / 6f));
-            for (int i = 1; i <= steps && !sweepDone; i++)
+            int steps = first ? 1 : SwingMath.SweepSteps(before, now, Mathf.Max(0.02f, weapon.HitRadius), maxStepDegrees);
+            BladeFrame previous = before;
+            for (int i = first ? 0 : 1; i <= steps && !sweepDone; i++)
             {
-                float s = Mathf.Lerp(from, to, (float)i / steps);
-                if (SwingMath.CanHit(spec.Style, s)) Cast(s, weapon.Reach);
+                BladeFrame frame = first ? now : SwingMath.Between(before, now, (float)i / steps);
+                CastBlade(previous, frame);
+                previous = frame;
+                if (first) break;
             }
         }
 
-        void Cast(float s, float distance)
+        // One sub-step: everything the blade passes through, nearest the hilt first. Targets are each hit once; the
+        // first solid thing stops the swing there (nothing past it along the blade is hit).
+        void CastBlade(BladeFrame before, BladeFrame frame)
         {
-            Transform eyes = Aim;
-            Vector3 direction = eyes.rotation * SwingMath.Direction(spec.Style, s, weapon.Arc, mirrored);
-            // What is aimed at takes most of it; things caught off to the side take less.
-            float share = SwingMath.CentreFalloff(Vector3.Angle(eyes.forward, direction), weapon.HalfDamageAngle);
-            CastAlong(direction, distance, KnockDirection(s, direction), share);
-        }
-
-        void CastAlong(Vector3 direction, float distance, Vector3 knock, float share)
-        {
-            Vector3 origin = Aim.position;
-            int count = Physics.SphereCastNonAlloc(origin, weapon.HitRadius, direction, casts, distance, hitMask, QueryTriggerInteraction.Ignore);
+            Vector3 along = frame.Tip - frame.Hilt;
+            float length = along.magnitude;
+            if (length < 1e-4f) return;
+            along /= length;
+            int count = Physics.SphereCastNonAlloc(frame.Hilt, weapon.HitRadius, along, casts, length, hitMask, QueryTriggerInteraction.Ignore);
             Array.Sort(casts, 0, count, byDistance);
+            bool serverPass = !IsOwner;
+            bool any = false;
 
             for (int i = 0; i < count; i++)
             {
@@ -425,45 +477,103 @@ namespace Cleave
                 Collider collider = hit.collider;
                 if (collider == null || collider.transform.IsChildOf(transform)) continue;
                 // A cast that starts inside a collider reports no point.
-                Vector3 point = hit.distance <= 0f && hit.point == Vector3.zero ? origin : hit.point;
+                bool inside = hit.distance <= 0f && hit.point == Vector3.zero;
+                Vector3 point = inside ? frame.Hilt : hit.point;
+                Vector3 normal = inside ? -along : hit.normal;
 
-                Component target = TargetOf(collider, out NetworkObject network);
+                Component target = TargetOf(collider, out NetworkObject network, out bool passes);
+                if (passes) continue;
                 if (target == null)
                 {
-                    if (drawCasts) Debug.DrawLine(origin, point, Color.red, 1f);
-                    Contact?.Invoke(collider, point, false);
+                    if (drawCasts) Debug.DrawLine(frame.Hilt, point, Color.red, 1f);
                     sweepDone = true;
+                    if (!serverPass) HitWorld(collider, point, normal, SwingMath.BladeKnock(before, frame, point));
                     return;
                 }
 
-                if (drawCasts) Debug.DrawLine(origin, point, Color.green, 1f);
-                if (struck.Contains(target)) return;
+                // Who decides this one: the server sweeps targets that want it; the owner the rest (the host both).
+                bool serverDecides = target is Hittable decided && decided.ServerDecides;
+                bool mine = serverPass ? serverDecides : (!serverDecides || IsServer);
+                if (!mine) continue;
+                any = true;
+                if (drawCasts) Debug.DrawLine(frame.Hilt, point, Color.green, 1f);
+                if (struck.Contains(target)) continue;
                 struck.Add(target);
-                Contact?.Invoke(collider, point, true);
-                Report(target, network, point, knock, share * SwingMath.HitFalloff(landed++, weapon.HitFalloff));
-                return;
+
+                Vector3 knock = SwingMath.BladeKnock(before, frame, point);
+                // What is aimed at takes most of it; things caught off to the side take less (not for a spin).
+                float share = spec.Style == SwingStyle.Spin ? 1f
+                    : SwingMath.CentreFalloff(Vector3.Angle(Aim.forward, point - frame.Eye), weapon.HalfDamageAngle);
+                share *= SwingMath.HitFalloff(landed++, weapon.HitFalloff);
+                if (serverPass) ServerApply(network, target, point, knock, spec.Damage * share, spec.Knockback);
+                else
+                {
+                    Contact?.Invoke(collider, point, true);
+                    Impacts.Raise(MakeImpact(ImpactKind.Target, point, normal, knock, target.gameObject));
+                    Report(target, network, point, knock, share);
+                }
             }
-            if (drawCasts) Debug.DrawRay(origin, direction * distance, new Color(1f, 1f, 1f, 0.3f), 1f);
+            if (drawCasts && !any) Debug.DrawLine(frame.Hilt, frame.Tip, new Color(1f, 1f, 1f, 0.3f), 1f);
         }
 
-        // What a collider counts as: a Hittable, a loose networked body, or nothing (solid, stops the swing).
-        Component TargetOf(Collider collider, out NetworkObject network)
+        // Owner: the blade met something solid. Floors end the swing's hits; walls also throw it back.
+        void HitWorld(Collider collider, Vector3 point, Vector3 normal, Vector3 direction)
         {
+            Contact?.Invoke(collider, point, false);
+            Impacts.Raise(MakeImpact(ImpactKind.World, point, normal, direction, null));
+            bool floor = normal.y >= floorNormalY;
+            if (recoilOnWalls && !floor)
+            {
+                Recoil(progress, point);
+                RecoilRpc(progress, point, normal, direction);
+            }
+            else WorldImpactRpc(point, normal, direction);
+        }
+
+        // Every machine: the swing stops where it is and is thrown back, then comes home over its recovery.
+        void Recoil(float at, Vector3 point)
+        {
+            if (phase != AttackPhase.Swinging) return;
+            recoverFrom = weapon != null
+                ? Twisted(SwingMath.Swing(spec.Style, at - recoilBack, weapon.Arc, mirrored), spec.Style)
+                : shown;
+            phase = AttackPhase.Recovering;
+            phaseStart = Time.time;
+            sweepDone = true;
+            Recoiled?.Invoke(point);
+        }
+
+        Impact MakeImpact(ImpactKind kind, Vector3 point, Vector3 normal, Vector3 direction, GameObject target) => new Impact
+        {
+            Kind = kind,
+            Point = point,
+            Normal = normal,
+            Direction = direction,
+            DamageType = weapon != null ? weapon.DamageTypeFor(spec.Charged) : null,
+            Charged = spec.Charged,
+            Attacker = this,
+            Target = target,
+        };
+
+        // What a collider counts as: a Hittable, a loose networked body, nothing to the blade (a Hittable that can't be
+        // hit now, a loose body it may not push: it passes through), or null: solid, it stops the swing.
+        Component TargetOf(Collider collider, out NetworkObject network, out bool passes)
+        {
+            passes = false;
             network = collider.GetComponentInParent<NetworkObject>();
             Hittable hittable = collider.GetComponentInParent<Hittable>();
-            if (hittable != null) return hittable.CanBeHit ? hittable : null;
+            if (hittable != null)
+            {
+                passes = !hittable.CanBeHit;
+                return passes ? null : hittable;
+            }
             Rigidbody body = collider.attachedRigidbody;
-            if (pushLooseBodies && network != null && body != null && !body.isKinematic) return body;
+            if (body != null && !body.isKinematic)
+            {
+                if (pushLooseBodies && network != null) return body;
+                passes = true;
+            }
             return null;
-        }
-
-        // Along the swing's motion and outward, so a slash knocks things sideways and a chop knocks them down.
-        Vector3 KnockDirection(float s, Vector3 direction)
-        {
-            if (spec.Style == SwingStyle.Thrust) return direction;
-            Vector3 ahead = Aim.rotation * SwingMath.Direction(spec.Style, s + 0.05f, weapon.Arc, mirrored);
-            Vector3 motion = ahead - direction;
-            return motion.sqrMagnitude < 1e-8f ? direction : (direction + motion.normalized).normalized;
         }
 
         void Report(Component target, NetworkObject network, Vector3 point, Vector3 direction, float share)
@@ -473,6 +583,16 @@ namespace Cleave
                 HitRpc(network, point, direction, damage, spec.Knockback, spec.Charged, spec.Charge);
             else if (IsServer && target is Hittable local)
                 local.ServerStrike(MakeHit(point, direction, damage, spec.Knockback, spec.Charged, spec.Charge));
+        }
+
+        // Server: a hit it decided itself (its own sweep of someone else's swing). Everyone hears of it, the owner too.
+        void ServerApply(NetworkObject network, Component target, Vector3 point, Vector3 direction, float damage, float knockback)
+        {
+            if (network == null || !serverHits.Add(network.NetworkObjectId)) return;
+            MeleeHit hit = MakeHit(point, direction, damage, knockback, spec.Charged, spec.Charge);
+            if (target is Hittable hittable) hittable.ServerStrike(hit);
+            else if (target is Rigidbody body) body.AddForceAtPosition(hit.Direction * hit.Knockback, point, ForceMode.Impulse);
+            ImpactRpc(network, point, direction, spec.Charged, true);
         }
 
         MeleeHit MakeHit(Vector3 point, Vector3 direction, float damage, float knockback, bool charged, float charge) => new MeleeHit
@@ -490,32 +610,75 @@ namespace Cleave
 
         // ---- Network ----
 
+        // Server: the owner's report of a hit. Its own machine decided it (the player sees what they get), so this
+        // only checks it isn't wild: within reach (plus Reach Tolerance), each target once a swing, damage capped.
         [Rpc(SendTo.Server)]
         void HitRpc(NetworkObjectReference target, Vector3 point, Vector3 direction, float damage, float knockback, bool charged, float charge)
         {
             if (!target.TryGet(out NetworkObject network)) return;
-            float reach = (weapon != null ? weapon.Reach + weapon.HitRadius : 3f) + reachTolerance;
+            float reach = weapon != null ? Mathf.Max(weapon.Reach + weapon.ThrustReachBonus, 1f) + weapon.HitRadius : 3f;
+            reach += reachTolerance;
             if ((point - Aim.position).sqrMagnitude > reach * reach) return;
+            Hittable hittable = network.GetComponentInChildren<Hittable>();
+            // A target the server decides itself isn't a client's to report.
+            if (hittable != null && hittable.ServerDecides && !IsOwner) return;
+            if (!serverHits.Add(network.NetworkObjectId)) return;
             if (weapon != null)
             {
                 // Trust the owner's sums (co-op), but not wildly.
-                damage = Mathf.Min(damage, weapon.Damage * weapon.ChargedDamageMultiplier * 10f);
+                damage = Mathf.Min(damage, weapon.Damage * weapon.ChargedDamageMultiplier * (1f + weapon.OverchargeDamageBonus) * 2f);
                 knockback = Mathf.Min(knockback, Mathf.Max(weapon.Knockback, weapon.ChargedKnockback) * 2f);
             }
 
             MeleeHit hit = MakeHit(point, direction, damage, knockback, charged, charge);
-            Hittable hittable = network.GetComponentInChildren<Hittable>();
-            if (hittable != null)
-            {
-                hittable.ServerStrike(hit);
-                return;
-            }
-            if (pushLooseBodies && network.TryGetComponent(out Rigidbody body) && !body.isKinematic)
+            if (hittable != null) hittable.ServerStrike(hit);
+            else if (pushLooseBodies && network.TryGetComponent(out Rigidbody body) && !body.isKinematic)
                 body.AddForceAtPosition(hit.Direction * hit.Knockback, point, ForceMode.Impulse);
+            else return;
+            // The owner has had its own; the rest hear of it now.
+            ImpactRpc(network, point, direction, charged, false);
+        }
+
+        // A hit landed: every machine but the one that already raised it (the owner, unless the server decided it).
+        [Rpc(SendTo.Everyone)]
+        void ImpactRpc(NetworkObjectReference target, Vector3 point, Vector3 direction, bool charged, bool serverDecided)
+        {
+            if (IsOwner && !serverDecided) return;
+            GameObject struckObject = target.TryGet(out NetworkObject network) ? network.gameObject : null;
+            Hittable hittable = network != null ? network.GetComponentInChildren<Hittable>() : null;
+            if (hittable != null) struckObject = hittable.gameObject;
+            Impacts.Raise(new Impact
+            {
+                Kind = ImpactKind.Target,
+                Point = point,
+                Normal = -direction,
+                Direction = direction,
+                DamageType = weapon != null ? weapon.DamageTypeFor(charged) : null,
+                Charged = charged,
+                Attacker = this,
+                Target = struckObject,
+            });
+        }
+
+        // The owner's blade met a wall: everyone else sees the swing thrown back and hears it.
+        [Rpc(SendTo.NotMe)]
+        void RecoilRpc(float at, Vector3 point, Vector3 normal, Vector3 direction)
+        {
+            if (IsOwner) return;
+            Recoil(at, point);
+            Impacts.Raise(MakeImpact(ImpactKind.World, point, normal, direction, null));
+        }
+
+        // The owner's blade met the floor (no recoil): everyone else hears it.
+        [Rpc(SendTo.NotMe)]
+        void WorldImpactRpc(Vector3 point, Vector3 normal, Vector3 direction)
+        {
+            if (IsOwner) return;
+            Impacts.Raise(MakeImpact(ImpactKind.World, point, normal, direction, null));
         }
 
         [Rpc(SendTo.NotMe)]
-        void SwingRpc(byte style, bool charged, float charge, bool flip, float start, float duration, float recovery, float spinArc)
+        void SwingRpc(byte style, bool charged, float charge, bool flip, float start, float duration, float recovery, float spinArc, float damage, float knockback)
         {
             if (IsOwner) return;
             BeginSwing(new SwingSpec
@@ -526,6 +689,8 @@ namespace Cleave
                 Charge = charge,
                 Duration = duration,
                 Recovery = recovery,
+                Damage = damage,
+                Knockback = knockback,
             }, flip, start);
         }
 
@@ -584,10 +749,8 @@ namespace Cleave
                 case AttackPhase.Swinging:
                     return Twisted(SwingMath.Swing(spec.Style, progress, weapon.Arc, mirrored), spec.Style);
                 case AttackPhase.Recovering:
-                {
-                    WeaponPose end = Twisted(SwingMath.Swing(spec.Style, 1f, weapon.Arc, mirrored), spec.Style);
-                    return WeaponPose.Lerp(end, idle, SwingMath.Smooth((Time.time - phaseStart) / Mathf.Max(0.01f, spec.Recovery)));
-                }
+                    // From the end of the swing, or from where a wall threw it back.
+                    return WeaponPose.Lerp(recoverFrom, idle, SwingMath.Smooth((Time.time - phaseStart) / Mathf.Max(0.01f, spec.Recovery)));
                 default:
                     float t = Time.time;
                     idle.Position += new Vector3(Mathf.Sin(t * 1.3f), Mathf.Sin(t * 2.1f) * 0.7f, 0f) * idleSway;

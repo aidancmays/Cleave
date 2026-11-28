@@ -63,7 +63,21 @@ Nothing in Cleave reads input or knows your inventory.
 
 ## Networking
 
-The owner runs its attack locally, so it feels immediate. It sweeps the swing with sphere casts from Aim (walls stop
-it), and sends each hit on a networked object to the server, which checks the distance against the weapon's reach
-and applies it to the target's Hittable (or knocks a loose networked rigidbody about). Wind-ups are synced, and
-swings are sent to everyone, so other players see the weapon move the same way.
+The owner runs its attack locally, so it feels immediate. Hits are physical: each frame of a swing the drawn blade
+(the Weapon View's hilt to tip, stretched to the weapon's Reach) is swept from where it was to where it is, in
+sub-steps so a fast swing can't skip through anything. A hit lands where the blade meets a collider; a wall ends the
+swing there and throws it back. The owner sends each hit on a networked object to the server, which checks it
+loosely (reach plus tolerance, each target once a swing, damage capped) and applies it to the target's Hittable (or
+knocks a loose networked rigidbody about). A Hittable with `ServerDecides` on is swept by the server instead, on its
+own copy of the swing (for player-versus-player). Wind-ups are synced, and swings are sent to everyone, so other
+players see the weapon move the same way.
+
+## Hit feedback
+
+Every blow is raised on every machine through `Impacts.Landed` (Target, World, Blocked or Parried, with where, the
+damage type and who swung). Put one **Hit Feedback** in a scene that stays loaded, with a **Hit Feedback Profile**
+(Create > Cleave > Hit Feedback Profile): sounds at the contact point by damage type, for walls, blocks and parries;
+a flash on what was struck; a burst of sparks; and, for the player who swung, a moment of hitstop and a camera kick.
+Each part can be turned off. Set `HitFeedback.PlayClip` to play the sounds through your own audio, and use
+`HitFeedback.SparkMade` to add components to the spark objects. Your own attacks (a monster's claw) can raise
+impacts too with `Impacts.Raise`.

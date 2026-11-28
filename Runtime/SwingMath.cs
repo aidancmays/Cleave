@@ -18,6 +18,24 @@ namespace Cleave
             new WeaponPose(Vector3.LerpUnclamped(a.Position, b.Position, t), Quaternion.SlerpUnclamped(a.Rotation, b.Rotation, t));
     }
 
+    /// <summary>The floating weapon's blade at one moment, in world space: the eyes it swings from, and the line
+    /// from hilt to tip that hits things.</summary>
+    public struct BladeFrame
+    {
+        public Vector3 Eye;
+        public Vector3 Hilt;
+        public Vector3 Tip;
+
+        public BladeFrame(Vector3 eye, Vector3 hilt, Vector3 tip)
+        {
+            Eye = eye;
+            Hilt = hilt;
+            Tip = tip;
+        }
+
+        public float Length => Vector3.Distance(Hilt, Tip);
+    }
+
     /// <summary>
     /// The numbers behind a swing: how charged a hold is, which way the swing points as it goes, and where the floating
     /// weapon is. Progress <c>s</c> runs 0..1 across the part of the swing that can hit; below 0 is wound back
@@ -175,6 +193,99 @@ namespace Cleave
                 default:
                     return new WeaponPose(new Vector3(0.14f, -0.19f, Mathf.Lerp(0.45f, 0.38f, charge)), Quaternion.Euler(88f, 0f, 0f));
             }
+        }
+
+        // ---- The swept blade ----
+
+        /// <summary>
+        /// The tip pushed on along the blade's own line until it is <paramref name="reach"/> from the eyes, so a weapon
+        /// drawn small and close to the view still reaches as far as its Reach. Never shorter than the drawn blade.
+        /// </summary>
+        public static Vector3 StretchToReach(Vector3 eye, Vector3 hilt, Vector3 tip, float reach)
+        {
+            Vector3 along = tip - hilt;
+            float length = along.magnitude;
+            if (length < 1e-5f || reach <= 0f) return tip;
+            along /= length;
+            // |hilt + along d - eye| = reach, the far root.
+            Vector3 m = hilt - eye;
+            float b = Vector3.Dot(m, along);
+            float c = m.sqrMagnitude - reach * reach;
+            float disc = b * b - c;
+            if (disc < 0f) return tip;
+            float d = -b + Mathf.Sqrt(disc);
+            return d > length ? hilt + along * d : tip;
+        }
+
+        /// <summary>
+        /// The blade part way (<paramref name="t"/> 0..1) from <paramref name="from"/> to <paramref name="to"/>. Hilt and
+        /// tip turn round the eyes (and stretch) rather than cutting straight across, so a sub-step of a fast swing is
+        /// on the arc the blade really went round.
+        /// </summary>
+        public static BladeFrame Between(BladeFrame from, BladeFrame to, float t)
+        {
+            Vector3 eye = Vector3.Lerp(from.Eye, to.Eye, t);
+            return new BladeFrame(eye,
+                eye + Vector3.Slerp(from.Hilt - from.Eye, to.Hilt - to.Eye, t),
+                eye + Vector3.Slerp(from.Tip - from.Eye, to.Tip - to.Eye, t));
+        }
+
+        /// <summary>
+        /// How many sub-steps the blade needs between two frames so nothing slips through it: each step turns the blade
+        /// no more than <paramref name="maxDegrees"/> round the eyes and moves no part of it more than one
+        /// <paramref name="radius"/>. At least 1, at most <paramref name="maxSteps"/>.
+        /// </summary>
+        public static int SweepSteps(BladeFrame from, BladeFrame to, float radius, float maxDegrees = 4f, int maxSteps = 64)
+        {
+            float degrees = Mathf.Max(Vector3.Angle(from.Tip - from.Eye, to.Tip - to.Eye), Vector3.Angle(from.Hilt - from.Eye, to.Hilt - to.Eye));
+            // Chord length undercounts an arc, so go by the arc.
+            float tipArc = Mathf.Deg2Rad * degrees * Mathf.Max((from.Tip - from.Eye).magnitude, (to.Tip - to.Eye).magnitude);
+            float travel = Mathf.Max(tipArc, Vector3.Distance(from.Tip, to.Tip), Vector3.Distance(from.Hilt, to.Hilt));
+            int byAngle = maxDegrees > 0f ? Mathf.CeilToInt(degrees / maxDegrees) : 1;
+            int byTravel = radius > 0f ? Mathf.CeilToInt(travel / radius) : 1;
+            return Mathf.Clamp(Mathf.Max(byAngle, byTravel), 1, Mathf.Max(1, maxSteps));
+        }
+
+        /// <summary>The nearest point to <paramref name="point"/> on the segment from <paramref name="a"/> to
+        /// <paramref name="b"/>.</summary>
+        public static Vector3 ClosestOnSegment(Vector3 point, Vector3 a, Vector3 b)
+        {
+            Vector3 ab = b - a;
+            float lengthSq = ab.sqrMagnitude;
+            if (lengthSq < 1e-10f) return a;
+            return a + ab * Mathf.Clamp01(Vector3.Dot(point - a, ab) / lengthSq);
+        }
+
+        /// <summary>Does a blade (as a capsule of <paramref name="radius"/>) swept from <paramref name="from"/> to
+        /// <paramref name="to"/> in <paramref name="steps"/> sub-steps come within reach of a sphere at
+        /// <paramref name="point"/>? (What the physics casts do, for tests and for checking hits on the server.)</summary>
+        public static bool SweptTouches(BladeFrame from, BladeFrame to, int steps, float radius, Vector3 point, float pointRadius = 0f)
+        {
+            steps = Mathf.Max(1, steps);
+            float reach = radius + pointRadius;
+            for (int i = 0; i <= steps; i++)
+            {
+                BladeFrame frame = Between(from, to, (float)i / steps);
+                if ((ClosestOnSegment(point, frame.Hilt, frame.Tip) - point).sqrMagnitude <= reach * reach) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Which way a hit at <paramref name="point"/> is pushed: the way that part of the blade was moving (from
+        /// <paramref name="before"/> to <paramref name="now"/>), turned a little outward from the eyes. A blade moving
+        /// along its own length (a thrust) pushes along it.
+        /// </summary>
+        public static Vector3 BladeKnock(BladeFrame before, BladeFrame now, Vector3 point)
+        {
+            Vector3 alongNow = now.Tip - now.Hilt;
+            float length = alongNow.magnitude;
+            float s = length > 1e-5f ? Mathf.Clamp01(Vector3.Dot(point - now.Hilt, alongNow) / (length * length)) : 1f;
+            Vector3 motion = Vector3.Lerp(now.Hilt, now.Tip, s) - Vector3.Lerp(before.Hilt, before.Tip, s);
+            Vector3 outward = point - now.Eye;
+            outward = outward.sqrMagnitude > 1e-8f ? outward.normalized : (length > 1e-5f ? alongNow / length : Vector3.forward);
+            if (motion.sqrMagnitude < 1e-8f) return outward;
+            return (motion.normalized + outward * 0.5f).normalized;
         }
 
         /// <summary>Smooth 0..1 blend.</summary>

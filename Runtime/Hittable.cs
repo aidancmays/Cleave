@@ -36,6 +36,30 @@ namespace Cleave
             set => canBeHit = value;
         }
 
+        static int serverDecidesCount;
+        bool serverDecides;
+
+        /// <summary>
+        /// Who decides whether a swing touches this. False (the default): the attacker's own machine, so hits always
+        /// land where they are seen to. True: the server, sweeping its own copy of the swing (fairer between players,
+        /// for player-versus-player). Set it the same on every machine.
+        /// </summary>
+        public bool ServerDecides
+        {
+            get => serverDecides;
+            set
+            {
+                if (value == serverDecides) return;
+                serverDecides = value;
+                serverDecidesCount += value ? 1 : -1;
+            }
+        }
+
+        /// <summary>Some Hittable wants the server to decide its hits (so the server sweeps others' swings).</summary>
+        public static bool AnyServerDecides => serverDecidesCount > 0;
+
+        void OnDestroy() => ServerDecides = false;
+
         void Awake() => body = GetComponent<Rigidbody>();
 
         /// <summary>Server: applies a hit (the Attacker calls this once it has checked the owner's report).</summary>
@@ -49,6 +73,10 @@ namespace Cleave
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetStatics() => AnyStruck = null;
+        static void ResetStatics()
+        {
+            AnyStruck = null;
+            serverDecidesCount = 0;
+        }
     }
 }

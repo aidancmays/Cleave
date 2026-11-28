@@ -201,5 +201,102 @@ namespace Cleave.Tests
                 Object.DestroyImmediate(weapon);
             }
         }
+
+        // ---- The swept blade ----
+
+        static BladeFrame Arm(float yawDegrees, float hilt = 0.4f, float tip = 2f)
+        {
+            Vector3 dir = Quaternion.Euler(0f, yawDegrees, 0f) * Vector3.forward;
+            return new BladeFrame(Vector3.zero, dir * hilt, dir * tip);
+        }
+
+        [Test]
+        public void StretchPutsTheTipAtReachAlongTheBlade()
+        {
+            Vector3 eye = Vector3.zero;
+            Vector3 hilt = new Vector3(0.2f, -0.1f, 0.5f);
+            Vector3 tip = hilt + new Vector3(0f, 0.3f, 0.4f);
+            Vector3 stretched = SwingMath.StretchToReach(eye, hilt, tip, 2f);
+            Assert.AreEqual(2f, Vector3.Distance(eye, stretched), 1e-4f);
+            Assert.Greater(Vector3.Dot((stretched - hilt).normalized, (tip - hilt).normalized), 0.9999f, "stays on the blade's line");
+        }
+
+        [Test]
+        public void StretchNeverShortensALongBlade()
+        {
+            Vector3 hilt = new Vector3(0f, 0f, 0.5f);
+            Vector3 tip = new Vector3(0f, 0f, 3f);
+            Assert.AreEqual(tip, SwingMath.StretchToReach(Vector3.zero, hilt, tip, 2f));
+        }
+
+        [Test]
+        public void BetweenFollowsTheArcRoundTheEyes()
+        {
+            BladeFrame a = Arm(-60f), b = Arm(60f);
+            BladeFrame mid = SwingMath.Between(a, b, 0.5f);
+            Assert.AreEqual(2f, mid.Tip.magnitude, 1e-4f, "a chord would cut inside the swing");
+            Assert.AreEqual(0f, mid.Tip.x, 1e-4f);
+            Assert.AreEqual(a.Tip.x, SwingMath.Between(a, b, 0f).Tip.x, 1e-5f);
+            Assert.AreEqual(b.Tip.x, SwingMath.Between(a, b, 1f).Tip.x, 1e-5f);
+        }
+
+        [Test]
+        public void SweepStepsGrowWithHowFarTheBladeTurns()
+        {
+            Assert.AreEqual(1, SwingMath.SweepSteps(Arm(0f), Arm(0f), 0.15f));
+            int small = SwingMath.SweepSteps(Arm(0f), Arm(10f), 0.15f, 4f);
+            int big = SwingMath.SweepSteps(Arm(0f), Arm(90f), 0.15f, 4f);
+            Assert.Greater(big, small);
+            // No step turns more than the limit.
+            Assert.LessOrEqual(90f / big, 4f + 1e-4f);
+            // Nor moves the tip more than a radius.
+            Assert.LessOrEqual(Mathf.Deg2Rad * 90f * 2f / big, 0.15f + 1e-4f);
+        }
+
+        [Test]
+        public void AFastSwingDoesNotPassThroughAThinTarget()
+        {
+            // A 120 degree swing in one frame; a thin post 1.5 m out, dead ahead.
+            BladeFrame from = Arm(-60f), to = Arm(60f);
+            Vector3 post = Vector3.forward * 1.5f;
+            int steps = SwingMath.SweepSteps(from, to, 0.05f, 4f);
+            Assert.IsTrue(SwingMath.SweptTouches(from, to, steps, 0.05f, post, 0.02f));
+            // Only the two ends, as one cast each frame would see it: missed.
+            Assert.IsFalse(SwingMath.SweptTouches(from, to, 1, 0.05f, post, 0.02f));
+        }
+
+        [Test]
+        public void ASwingMissesWhatIsOutOfReachOrBehindTheHilt()
+        {
+            BladeFrame from = Arm(-60f), to = Arm(60f);
+            int steps = SwingMath.SweepSteps(from, to, 0.05f, 4f);
+            Assert.IsFalse(SwingMath.SweptTouches(from, to, steps, 0.05f, Vector3.forward * 2.5f), "past the tip");
+            Assert.IsFalse(SwingMath.SweptTouches(from, to, steps, 0.05f, Vector3.forward * 0.2f), "inside the hilt");
+            Assert.IsFalse(SwingMath.SweptTouches(from, to, steps, 0.05f, Vector3.back * 1.5f), "behind");
+        }
+
+        [Test]
+        public void ClosestOnSegmentClampsToTheEnds()
+        {
+            Vector3 a = Vector3.zero, b = Vector3.forward;
+            Assert.AreEqual(a, SwingMath.ClosestOnSegment(new Vector3(1f, 0f, -1f), a, b));
+            Assert.AreEqual(b, SwingMath.ClosestOnSegment(new Vector3(1f, 0f, 3f), a, b));
+            Assert.AreEqual(new Vector3(0f, 0f, 0.5f), SwingMath.ClosestOnSegment(new Vector3(1f, 0f, 0.5f), a, b));
+        }
+
+        [Test]
+        public void BladeKnockFollowsTheBladesMotion()
+        {
+            // Right to left: a hit dead ahead is pushed left, and a little out.
+            BladeFrame before = Arm(10f), now = Arm(-10f);
+            Vector3 knock = SwingMath.BladeKnock(before, now, now.Tip);
+            Assert.Less(knock.x, -0.5f);
+            Assert.Greater(knock.z, 0f);
+            Assert.AreEqual(1f, knock.magnitude, 1e-4f);
+            // A thrust (along its own length) pushes along the blade.
+            BladeFrame back = new BladeFrame(Vector3.zero, Vector3.forward * 0.3f, Vector3.forward * 1.5f);
+            BladeFrame out_ = new BladeFrame(Vector3.zero, Vector3.forward * 0.6f, Vector3.forward * 2f);
+            Assert.Greater(SwingMath.BladeKnock(back, out_, out_.Tip).z, 0.99f);
+        }
     }
 }

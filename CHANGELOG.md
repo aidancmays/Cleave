@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.0
+
+- Physical swings. Hits come from the drawn blade, not casts from the eyes: each frame of a swing the Weapon View's
+  blade (hilt to tip, stretched along its own line to the weapon's Reach unless Stretch To Reach is off) is swept
+  from where it was to where it is, in sub-steps that turn round the eyes (Max Step Degrees, and no more than one
+  Hit Radius of travel), each a sphere cast from hilt to tip. Spins are swept the same way as the body turns.
+  Damage rules are unchanged (charge, overcharge, centre falloff, Hit Falloff per extra target, damage types,
+  knockback, each target once a swing); knockback follows the blade's motion where it hit.
+- Walls: the first solid thing the blade meets ends the swing's hits there and throws it back (Recoil On Walls,
+  Recoil Back), seen on every machine. Floors (Floor Normal Y) end the hits without the recoil. A Hittable that
+  can't be hit now, and a loose body that may not be pushed, let the blade through instead of stopping it.
+- Weapon View: Blade Start and Blade End (0 = measured from the model). `Blade()`, `BladeSpan()`;
+  `Attacker.TryGetBlade`.
+- Authority: `Hittable.ServerDecides` makes the server sweep its own copy of others' swings for that target (for
+  player-versus-player); everything else is decided by the attacker's machine as before. The server's check of an
+  owner's report is loose: reach plus Reach Tolerance, each target once a swing, damage capped.
+- Impacts: every blow is raised on every machine (`Impacts.Landed`, an `Impact`: Target, World, Blocked or
+  Parried, with point, normal, direction, damage type, attacker and target). Swings raise them; Blocker raises
+  Blocked/Parried; game code can raise its own (`Impacts.Raise`). New `Attacker.Recoiled` event.
+- Hit Feedback Profile (Create > Cleave > Hit Feedback Profile) and HitFeedback (one per machine): sounds at the
+  contact point by damage type (nearest listed parent tag), for the world, blocks and parries; a flash on what was
+  struck (HitFlash, MaterialPropertyBlock); a spark burst of small mesh pieces (SparkBurst, so print styles can
+  follow them; `HitFeedback.SparkMade`); for the player who swung, hitstop (`Attacker.Freeze`) and a camera kick.
+  Each part can be turned off. `HitFeedback.PlayClip` routes the sounds through your own audio.
+- SwingMath: BladeFrame, StretchToReach, Between, SweepSteps, ClosestOnSegment, SweptTouches, BladeKnock (tested).
+- Breaking: SwingRpc and the Blocker's deflect RPC carry more (all machines need the same version). The old cast
+  helpers are gone.
+
 ## 0.9.1
 
 - A weapon's guard turns where the weapon is held instead of moving across the view (Guard Offset is now added to
