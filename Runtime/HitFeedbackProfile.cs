@@ -27,7 +27,7 @@ namespace Cleave
         public List<TypeSounds> hitSounds = new List<TypeSounds>();
         [Tooltip("Hits whose type isn't listed above (or untyped).")]
         public AudioClip[] defaultHitSounds;
-        [Tooltip("The blade meeting a wall or the floor.")]
+        [Tooltip("Clanks: the blade meeting anything that doesn't take damage (walls, the floor, props).")]
         public AudioClip[] worldSounds;
         [Tooltip("A raised guard taking a blow.")]
         public AudioClip[] blockSounds;
@@ -53,7 +53,7 @@ namespace Cleave
         public bool sparks = true;
         [Tooltip("Optional. Empty = a plain unlit material is made.")]
         public Material sparkMaterial;
-        [Tooltip("Sparks off walls, the floor and guards.")]
+        [Tooltip("Sparks off anything that clanks (walls, the floor, props, guards).")]
         public Color sparkColor = new Color(1f, 0.85f, 0.45f, 1f);
         [Tooltip("The burst off something that takes damage.")]
         public Color hitSparkColor = new Color(0.45f, 0.05f, 0.04f, 1f);
@@ -68,7 +68,7 @@ namespace Cleave
         public bool hitstop = true;
         [Min(0f)] public float hitstopTime = 0.06f;
         [Min(0f)] public float chargedHitstopTime = 0.09f;
-        [Tooltip("Also stop for a moment when the blade meets a wall.")]
+        [Tooltip("Also stop for a moment when the blade clanks (meets anything that doesn't take damage).")]
         public bool hitstopOnWorld = true;
 
         [Header("Camera Kick (the player who swung)")]
@@ -79,18 +79,33 @@ namespace Cleave
         [Tooltip("How quickly the view settles back (per second).")]
         [Min(1f)] public float kickReturn = 16f;
 
+        [Header("Camera Kick (the player who was hit)")]
+        public bool hurtKick = true;
+        [Tooltip("Degrees per point of damage that gets through.")]
+        [Min(0f)] public float hurtKickPerDamage = 0.12f;
+        [Tooltip("Least and most degrees a hit kicks the view.")]
+        public Vector2 hurtKickRange = new Vector2(1f, 5f);
+        [Tooltip("A blow taken on the guard kicks this much (degrees).")]
+        [Min(0f)] public float guardKickDegrees = 0.8f;
+
         /// <summary>The sounds for a blow (null or empty = none).</summary>
         public AudioClip[] SoundsFor(in Impact impact)
         {
-            switch (impact.Kind)
-            {
-                case ImpactKind.World: return worldSounds;
-                case ImpactKind.Blocked: return blockSounds;
-                case ImpactKind.Parried: return parrySounds != null && parrySounds.Length > 0 ? parrySounds : blockSounds;
-                default:
-                    int index = TypeIndex(impact.DamageType);
-                    return index >= 0 ? hitSounds[index].clips : defaultHitSounds;
-            }
+            if (impact.Kind == ImpactKind.Parried && parrySounds != null && parrySounds.Length > 0) return parrySounds;
+            if (impact.Kind == ImpactKind.Blocked || impact.Kind == ImpactKind.Parried)
+                return blockSounds != null && blockSounds.Length > 0 ? blockSounds : worldSounds;
+            if (impact.Clanks) return worldSounds;
+            int index = TypeIndex(impact.DamageType);
+            return index >= 0 ? hitSounds[index].clips : defaultHitSounds;
+        }
+
+        /// <summary>Degrees the view of a player who was hit is kicked (0 = none).</summary>
+        public float HurtKickFor(in Impact impact)
+        {
+            if (!hurtKick) return 0f;
+            if (impact.Kind == ImpactKind.Blocked || impact.Kind == ImpactKind.Parried) return guardKickDegrees;
+            if (impact.Kind != ImpactKind.Target) return 0f;
+            return Mathf.Clamp(impact.Damage * hurtKickPerDamage, hurtKickRange.x, Mathf.Max(hurtKickRange.x, hurtKickRange.y));
         }
 
         /// <summary>The Hit Sounds entry for a damage type: its own, or its nearest listed parent's (-1 = none).</summary>

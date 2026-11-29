@@ -145,6 +145,9 @@ namespace Cleave
         /// <summary>Every machine: a wall threw the swing back, at this point.</summary>
         public event Action<Vector3> Recoiled;
 
+        /// <summary>Every machine: <see cref="ServerInterrupt"/> threw this attacker off for that many seconds.</summary>
+        public event Action<float> Interrupted;
+
         /// <summary>The blade as drawn now, hilt to tip (stretched to Reach), in world space. False with no weapon.</summary>
         public bool TryGetBlade(out BladeFrame blade)
         {
@@ -509,7 +512,9 @@ namespace Cleave
                 else
                 {
                     Contact?.Invoke(collider, point, true);
-                    Impacts.Raise(MakeImpact(ImpactKind.Target, point, normal, knock, target.gameObject));
+                    Impact impact = MakeImpact(ImpactKind.Target, point, normal, knock, target.gameObject);
+                    impact.Damage = spec.Damage * share;
+                    Impacts.Raise(impact);
                     Report(target, network, point, knock, share);
                 }
             }
@@ -592,7 +597,7 @@ namespace Cleave
             MeleeHit hit = MakeHit(point, direction, damage, knockback, spec.Charged, spec.Charge);
             if (target is Hittable hittable) hittable.ServerStrike(hit);
             else if (target is Rigidbody body) body.AddForceAtPosition(hit.Direction * hit.Knockback, point, ForceMode.Impulse);
-            ImpactRpc(network, point, direction, spec.Charged, true);
+            ImpactRpc(network, point, direction, spec.Charged, true, hit.Damage);
         }
 
         MeleeHit MakeHit(Vector3 point, Vector3 direction, float damage, float knockback, bool charged, float charge) => new MeleeHit
@@ -636,12 +641,12 @@ namespace Cleave
                 body.AddForceAtPosition(hit.Direction * hit.Knockback, point, ForceMode.Impulse);
             else return;
             // The owner has had its own; the rest hear of it now.
-            ImpactRpc(network, point, direction, charged, false);
+            ImpactRpc(network, point, direction, charged, false, hit.Damage);
         }
 
         // A hit landed: every machine but the one that already raised it (the owner, unless the server decided it).
         [Rpc(SendTo.Everyone)]
-        void ImpactRpc(NetworkObjectReference target, Vector3 point, Vector3 direction, bool charged, bool serverDecided)
+        void ImpactRpc(NetworkObjectReference target, Vector3 point, Vector3 direction, bool charged, bool serverDecided, float damage)
         {
             if (IsOwner && !serverDecided) return;
             GameObject struckObject = target.TryGet(out NetworkObject network) ? network.gameObject : null;
@@ -655,9 +660,42 @@ namespace Cleave
                 Direction = direction,
                 DamageType = weapon != null ? weapon.DamageTypeFor(charged) : null,
                 Charged = charged,
+                Damage = damage,
                 Attacker = this,
                 Target = struckObject,
             });
+        }
+
+        /// <summary>
+        /// Server: throws this attacker off their stroke (their blow was parried, say): a wind-up is dropped and a
+        /// swing is thrown back as off a wall, and either way they can't attack again for <paramref name="seconds"/>.
+        /// Every machine sees it.
+        /// </summary>
+        public void ServerInterrupt(float seconds)
+        {
+            if (!IsServer || !IsSpawned) return;
+            InterruptRpc(Mathf.Max(0f, seconds));
+        }
+
+        [Rpc(SendTo.Everyone)]
+        void InterruptRpc(float seconds)
+        {
+            if (phase == AttackPhase.WindingUp)
+            {
+                DropAttack();
+                spec.Recovery = 0f;
+            }
+            if (phase == AttackPhase.Swinging) Recoil(progress, Aim.position + Aim.forward);
+            if (phase == AttackPhase.Idle)
+            {
+                // Recovering from nothing: just held off attacking.
+                recoverFrom = shown;
+                phase = AttackPhase.Recovering;
+                phaseStart = Time.time;
+            }
+            if (phase == AttackPhase.Recovering) spec.Recovery = Mathf.Max(spec.Recovery, seconds + (Time.time - phaseStart));
+            queuedAt = float.NegativeInfinity;
+            Interrupted?.Invoke(seconds);
         }
 
         // The owner's blade met a wall: everyone else sees the swing thrown back and hears it.

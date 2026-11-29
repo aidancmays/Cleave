@@ -31,6 +31,8 @@ namespace Cleave
         /// <summary>What kind of damage it was (null = untyped).</summary>
         public GameplayTag DamageType;
         public bool Charged;
+        /// <summary>The damage it carried (0 if not known, or none got through).</summary>
+        public float Damage;
         /// <summary>The player who swung (null for a monster's blow, or if they have gone).</summary>
         public Attacker Attacker;
         /// <summary>What was struck: the Hittable's object, a loose body, the guarding player. Null for the world, or
@@ -39,6 +41,24 @@ namespace Cleave
 
         /// <summary>The blow came from this machine's own player (hitstop and camera kick are for them).</summary>
         public bool Mine => Attacker != null && Attacker.IsSpawned && Attacker.IsOwner;
+
+        /// <summary>
+        /// The one rule for what a blow sounds like: it clanks (metal on something hard: the clank sound and bright
+        /// sparks) whenever what it met isn't something that takes damage, that is anything but a Target with a
+        /// Hittable: walls, floors, props, loose bodies, a raised guard.
+        /// </summary>
+        public bool Clanks => Kind != ImpactKind.Target || Target == null || Target.GetComponentInParent<Hittable>() == null;
+
+        /// <summary>It landed on this machine's own player (their camera is kicked).</summary>
+        public bool OnMe
+        {
+            get
+            {
+                if (Target == null) return false;
+                var network = Target.GetComponentInParent<Unity.Netcode.NetworkObject>();
+                return network != null && network.IsSpawned && network.IsLocalPlayer;
+            }
+        }
     }
 
     /// <summary>Every blow on this machine, swung by a player (Attacker), met by a guard (Blocker), or raised by game

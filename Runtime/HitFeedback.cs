@@ -69,13 +69,20 @@ namespace Cleave
         {
             if (profile == null) return;
             PlaySound(impact);
-            if (profile.flash && impact.Kind == ImpactKind.Target && impact.Target != null)
+            bool clanks = impact.Clanks;
+            if (profile.flash && !clanks)
                 HitFlash.On(impact.Target).Flash(profile.flashColor, profile.flashStrength, profile.flashTime);
-            if (profile.sparks) Sparks(impact);
+            if (profile.sparks) Sparks(impact, clanks);
+
+            // The player who was hit (or whose guard took it) feels it.
+            if (impact.OnMe)
+            {
+                float hurt = profile.HurtKickFor(impact);
+                if (hurt > 0f) Kick(hurt, impact.Direction);
+            }
             if (!impact.Mine) return;
 
-            bool landed = impact.Kind == ImpactKind.Target || (impact.Kind == ImpactKind.World && profile.hitstopOnWorld);
-            if (profile.hitstop && landed)
+            if (profile.hitstop && (!clanks || profile.hitstopOnWorld))
                 impact.Attacker.Freeze(impact.Charged ? profile.chargedHitstopTime : profile.hitstopTime);
             if (profile.cameraKick)
                 Kick(impact.Charged ? profile.chargedKickDegrees : profile.kickDegrees, impact.Direction);
@@ -124,9 +131,9 @@ namespace Cleave
 
         // ---- Sparks ----
 
-        void Sparks(in Impact impact)
+        void Sparks(in Impact impact, bool clanks)
         {
-            bool hit = impact.Kind == ImpactKind.Target;
+            bool hit = !clanks;
             int count = hit ? profile.hitSparkCount : profile.sparkCount;
             if (count <= 0) return;
             Vector3 normal = impact.Normal.sqrMagnitude > 1e-6f ? impact.Normal.normalized

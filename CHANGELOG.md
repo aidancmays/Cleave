@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+- One rule for clanks (`Impact.Clanks`): a blow clanks (clank sound, bright sparks, hitstop if Hitstop On World)
+  whenever what it met doesn't take damage, meaning anything but a Target with a Hittable: walls, floors, props,
+  loose bodies, a raised guard. Only damageable targets get the hit sound, flash and dark burst. Walls still throw
+  the swing back; floors still don't.
+- Hurt camera kick: the player who was hit has their view kicked too (Hurt Kick, Hurt Kick Per Damage, Hurt Kick
+  Range; Guard Kick Degrees when the guard takes it). `Impact.Damage` and `Impact.OnMe`.
+- `Attacker.ServerInterrupt(seconds)` throws an attacker off their stroke on every machine (a wind-up is dropped,
+  a swing thrown back) and keeps them from attacking for that long: for parries. `Attacker.Interrupted` event.
+
 ## 0.10.0
 
 - Physical swings. Hits come from the drawn blade, not casts from the eyes: each frame of a swing the Weapon View's
