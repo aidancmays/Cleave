@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0
+
+- Charged swings hit what is aimed at: as soon as a charged swing can hit, whatever takes damage on the crosshair
+  (a sphere cast of Aim Radius along the view out to Reach, nothing solid before it) is hit at full damage, once,
+  as well as whatever the blade sweeps through (Aim Charged Swings, on by default; Aim Quick Swings, off).
+- Charged swings come off the mark faster (ease-out to the power 3.5 instead of 2), so the blade crosses the middle
+  of the view at about a quarter of the swing's time instead of about 40%. `SwingMath.SwingProgress(start, t,
+  sharpness)`, `ChargedSharpness`, `TimeToReach`.
+- A spin holds its blade trailing the turn (SpinHold 0.4), so it crosses the middle of the view just after the
+  release instead of nearly a whole turn later.
+
 ## 0.11.0
 
 - One rule for clanks (`Impact.Clanks`): a blow clanks (clank sound, bright sparks, hitstop if Hitstop On World)

@@ -1,6 +1,6 @@
 {
   "name": "com.aidancmays.cleave",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "displayName": "Cleave",
   "description": "Networked first-person melee for co-op games (Netcode for GameObjects). Tap the attack for a quick swing, hold it to wind up a charged one that hits harder and knocks things back further; hold on past full charge for a little more damage as the weapon shakes harder, until it swings by itself. Weapons are profiles (damage, reach, timings, swing styles including a spin that turns the player, stamina costs) shown as a floating weapon swung procedurally in front of the view, no hands or animations needed. Hits are physical: the drawn blade is swept through the world each frame, walls throw it back, and the owner reports what it hit for the server to apply to Hittables and loose rigidbodies (or the server decides, per Hittable). Hit feedback (sounds by damage type, flashes, sparks, hitstop, camera kick) comes from a profile; a training dummy is included.",
   "unity": "6000.3",

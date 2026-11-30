@@ -60,6 +60,14 @@ namespace Cleave
         [Range(0f, 0.5f)] [SerializeField] float recoilBack = 0.12f;
         [Tooltip("Surfaces facing up more than this (normal's y) are floors: they end the swing's hits but don't throw it back.")]
         [Range(0f, 1f)] [SerializeField] float floorNormalY = 0.65f;
+
+        [Header("Aim")]
+        [Tooltip("A charged swing also hits whatever takes damage on the crosshair (within Reach, nothing solid in the way) as soon as it can hit, at full damage, as well as what the blade sweeps through.")]
+        [SerializeField] bool aimChargedSwings = true;
+        [Tooltip("The same for quick swings.")]
+        [SerializeField] bool aimQuickSwings;
+        [Tooltip("Radius (metres) of the cast along the crosshair.")]
+        [Min(0.01f)] [SerializeField] float aimRadius = 0.15f;
         [Tooltip("An attack pressed this long before the last one has recovered still starts once it has.")]
         [Min(0f)] [SerializeField] float queueTime = 0.25f;
 
@@ -113,6 +121,7 @@ namespace Cleave
         readonly HashSet<ulong> serverHits = new HashSet<ulong>();
         BladeFrame lastBlade;
         bool hasLastBlade;
+        bool aimed;
         float frozenUntil = float.NegativeInfinity;
         WeaponPose recoverFrom;
         static readonly RaycastHit[] casts = new RaycastHit[16];
@@ -405,6 +414,7 @@ namespace Cleave
             struck.Clear();
             serverHits.Clear();
             hasLastBlade = false;
+            aimed = false;
             frozenUntil = float.NegativeInfinity;
             Swung?.Invoke(spec);
         }
@@ -414,7 +424,7 @@ namespace Cleave
         {
             if (phase != AttackPhase.Swinging) return;
             float t = (Time.time - phaseStart) / Mathf.Max(0.01f, spec.Duration);
-            progress = SwingMath.SwingProgress(startProgress, t);
+            progress = SwingMath.SwingProgress(startProgress, t, spec.Charged ? SwingMath.ChargedSharpness : 2f);
             if (IsOwner && spec.Style == SwingStyle.Spin) Spin();
             lastProgress = progress;
             if (t >= 1f)
@@ -449,6 +459,13 @@ namespace Cleave
             lastBlade = now;
             hasLastBlade = true;
             if (!canHit) return;
+
+            // What is on the crosshair is hit the moment the swing can hit (owner only).
+            if (!aimed && IsOwner)
+            {
+                aimed = true;
+                if (spec.Charged ? aimChargedSwings : aimQuickSwings) AimStrike();
+            }
 
             int steps = first ? 1 : SwingMath.SweepSteps(before, now, Mathf.Max(0.02f, weapon.HitRadius), maxStepDegrees);
             BladeFrame previous = before;
@@ -519,6 +536,38 @@ namespace Cleave
                 }
             }
             if (drawCasts && !any) Debug.DrawLine(frame.Hilt, frame.Tip, new Color(1f, 1f, 1f, 0.3f), 1f);
+        }
+
+        // Owner: whatever takes damage on the crosshair, within Reach and with nothing solid before it, at full damage
+        // (less Hit Falloff if the blade already got something). Targets the server decides are left to it.
+        void AimStrike()
+        {
+            Transform eyes = Aim;
+            float reach = weapon.Reach + (spec.Style == SwingStyle.Thrust ? weapon.ThrustReachBonus : 0f);
+            int count = Physics.SphereCastNonAlloc(eyes.position, aimRadius, eyes.forward, casts, reach, hitMask, QueryTriggerInteraction.Ignore);
+            Array.Sort(casts, 0, count, byDistance);
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = casts[i];
+                Collider collider = hit.collider;
+                if (collider == null || collider.transform.IsChildOf(transform)) continue;
+                Component target = TargetOf(collider, out NetworkObject network, out bool passes);
+                if (passes) continue;
+                if (!(target is Hittable hittable)) return; // something solid (or a loose prop) is in the way
+                if (hittable.ServerDecides && !IsServer) continue;
+                if (!struck.Add(target)) return;
+                bool inside = hit.distance <= 0f && hit.point == Vector3.zero;
+                Vector3 point = inside ? eyes.position + eyes.forward * Mathf.Min(0.5f, reach) : hit.point;
+                Vector3 normal = inside ? -eyes.forward : hit.normal;
+                float share = SwingMath.HitFalloff(landed++, weapon.HitFalloff);
+                if (drawCasts) Debug.DrawLine(eyes.position, point, Color.cyan, 1f);
+                Contact?.Invoke(collider, point, true);
+                Impact impact = MakeImpact(ImpactKind.Target, point, normal, eyes.forward, target.gameObject);
+                impact.Damage = spec.Damage * share;
+                Impacts.Raise(impact);
+                Report(target, network, point, eyes.forward, share);
+                return;
+            }
         }
 
         // Owner: the blade met something solid. Floors end the swing's hits; walls also throw it back.

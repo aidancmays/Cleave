@@ -202,6 +202,28 @@ namespace Cleave.Tests
             }
         }
 
+        [Test]
+        public void ChargedSwingsComeOffTheMarkFaster()
+        {
+            float start = SwingMath.WindUpProgress(1f);
+            float quick = SwingMath.TimeToReach(start, 0.5f, 2f);
+            float charged = SwingMath.TimeToReach(start, 0.5f, SwingMath.ChargedSharpness);
+            Assert.Less(charged, quick);
+            Assert.Less(charged, 0.3f, "a full charge reaches the middle of its arc in under a third of its time");
+            // TimeToReach undoes SwingProgress.
+            Assert.AreEqual(0.5f, SwingMath.SwingProgress(start, charged, SwingMath.ChargedSharpness), 1e-4f);
+            Assert.AreEqual(SwingMath.SwingProgress(start, 0.4f), SwingMath.SwingProgress(start, 0.4f, 2f), 1e-6f);
+        }
+
+        [Test]
+        public void ASpinHoldsTheBladeTrailingTheTurn()
+        {
+            // An unmirrored spin turns right to left; its blade starts right of the middle so it crosses it early.
+            Vector3 blade = SwingMath.Swing(SwingStyle.Spin, 0f, 110f, false).Position;
+            Assert.Greater(blade.x, 0f);
+            Assert.Less(SwingMath.Swing(SwingStyle.Spin, 0f, 110f, true).Position.x, 0f);
+        }
+
         // ---- The swept blade ----
 
         static BladeFrame Arm(float yawDegrees, float hilt = 0.4f, float tip = 2f)

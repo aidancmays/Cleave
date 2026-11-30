@@ -65,11 +65,28 @@ namespace Cleave
 
         /// <summary>Progress through a swing that started at <paramref name="start"/>, <paramref name="t"/> 0..1 of its time.
         /// Eases out: fast off the mark, slowing into the follow-through.</summary>
-        public static float SwingProgress(float start, float t)
+        public static float SwingProgress(float start, float t) => SwingProgress(start, t, 2f);
+
+        /// <summary>The same, easing out to the power <paramref name="sharpness"/>: higher comes off the mark faster
+        /// (charged swings use <see cref="ChargedSharpness"/>, so the blow lands soon after the release).</summary>
+        public static float SwingProgress(float start, float t, float sharpness)
         {
             t = Mathf.Clamp01(t);
-            float eased = 1f - (1f - t) * (1f - t);
+            float eased = 1f - Mathf.Pow(1f - t, Mathf.Max(1f, sharpness));
             return Mathf.LerpUnclamped(start, 1f, eased);
+        }
+
+        /// <summary>How sharply a charged swing eases out (quick swings use 2).</summary>
+        public const float ChargedSharpness = 3.5f;
+
+        /// <summary>0..1 of a swing's time at which it reaches progress <paramref name="s"/> (the inverse of
+        /// SwingProgress).</summary>
+        public static float TimeToReach(float start, float s, float sharpness)
+        {
+            if (s <= start) return 0f;
+            if (s >= 1f) return 1f;
+            float eased = (s - start) / (1f - start);
+            return 1f - Mathf.Pow(1f - eased, 1f / Mathf.Max(1f, sharpness));
         }
 
         /// <summary>The turn from straight ahead to where the swing points at progress <paramref name="s"/>.
@@ -107,7 +124,9 @@ namespace Cleave
         public static WeaponPose Swing(SwingStyle style, float s, float arc, bool mirrored)
         {
             // A spin turns the player instead: the weapon is held out across the view, leading the turn.
-            if (style == SwingStyle.Spin) return Swing(SwingStyle.Slash, 0.62f, 110f, mirrored);
+            // Held a little to the side it turns away from, so it sweeps across the middle of the view just after the
+            // release instead of a whole turn later.
+            if (style == SwingStyle.Spin) return Swing(SwingStyle.Slash, SpinHold, 110f, mirrored);
             if (style == SwingStyle.Thrust)
             {
                 float z = Mathf.LerpUnclamped(0.4f, 0.95f, ThrustExtension(s));
@@ -143,6 +162,9 @@ namespace Cleave
         /// </summary>
         public static float CentreFalloff(float degrees, float halfDamageAngle) =>
             halfDamageAngle <= 0f ? 1f : Mathf.Pow(0.5f, Mathf.Max(0f, degrees) / halfDamageAngle);
+
+        /// <summary>Where (in slash progress) a spin holds the blade: before the middle, so it trails the turn.</summary>
+        public const float SpinHold = 0.4f;
 
         /// <summary>Shortest a spin takes, as a fraction of its swing time (which is for a half turn).</summary>
         public const float MinSpinTime = 1f / 3f;
