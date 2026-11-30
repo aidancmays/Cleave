@@ -220,6 +220,16 @@ namespace Cleave
         // ---- The swept blade ----
 
         /// <summary>
+        /// How far from the eyes the tip of a blade <paramref name="bladeEnd"/> metres long (grip to tip) is when a
+        /// swing points straight ahead: the reach a weapon really has when only the drawn blade hits.
+        /// </summary>
+        public static float DrawnReach(float bladeEnd, float arc = 90f)
+        {
+            WeaponPose ahead = Swing(SwingStyle.Slash, 0.5f, arc, false);
+            return (ahead.Position + ahead.Rotation * Vector3.up * Mathf.Max(0f, bladeEnd)).magnitude;
+        }
+
+        /// <summary>
         /// The tip pushed on along the blade's own line until it is <paramref name="reach"/> from the eyes, so a weapon
         /// drawn small and close to the view still reaches as far as its Reach. Never shorter than the drawn blade.
         /// </summary>

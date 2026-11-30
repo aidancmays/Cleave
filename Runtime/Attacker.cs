@@ -50,7 +50,7 @@ namespace Cleave
         [Min(0f)] [SerializeField] float reachTolerance = 1.5f;
 
         [Header("Swept Blade")]
-        [Tooltip("Stretch the swept blade along its own line until its tip is the weapon's Reach from the eyes (the floating weapon is drawn small, close to the view). Off: only the blade as drawn hits.")]
+        [Tooltip("Stretch the swept blade along its own line until its tip is the weapon's Reach from the eyes (the floating weapon is drawn small, close to the view). Off: only the blade as drawn hits (and the crosshair check reaches as far as it does).")]
         [SerializeField] bool stretchToReach = true;
         [Tooltip("Most degrees the blade turns between two sweeps; faster swings are cut into more sub-steps.")]
         [Range(0.5f, 20f)] [SerializeField] float maxStepDegrees = 4f;
@@ -156,6 +156,14 @@ namespace Cleave
 
         /// <summary>Every machine: <see cref="ServerInterrupt"/> threw this attacker off for that many seconds.</summary>
         public event Action<float> Interrupted;
+
+        /// <summary>Stretch the swept blade to the weapon's Reach (true), or hit only with the blade as drawn (false), when
+        /// the weapon models are drawn at their real size.</summary>
+        public bool StretchToReach
+        {
+            get => stretchToReach;
+            set => stretchToReach = value;
+        }
 
         /// <summary>The blade as drawn now, hilt to tip (stretched to Reach), in world space. False with no weapon.</summary>
         public bool TryGetBlade(out BladeFrame blade)
@@ -543,7 +551,9 @@ namespace Cleave
         void AimStrike()
         {
             Transform eyes = Aim;
+            // As far as the blade reaches: the weapon's Reach when stretched to it, else the drawn blade's own length.
             float reach = weapon.Reach + (spec.Style == SwingStyle.Thrust ? weapon.ThrustReachBonus : 0f);
+            if (!stretchToReach && TryGetBlade(out BladeFrame drawn)) reach = Vector3.Distance(drawn.Eye, drawn.Tip);
             int count = Physics.SphereCastNonAlloc(eyes.position, aimRadius, eyes.forward, casts, reach, hitMask, QueryTriggerInteraction.Ignore);
             Array.Sort(casts, 0, count, byDistance);
             for (int i = 0; i < count; i++)

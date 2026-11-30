@@ -224,6 +224,16 @@ namespace Cleave.Tests
             Assert.Less(SwingMath.Swing(SwingStyle.Spin, 0f, 110f, true).Position.x, 0f);
         }
 
+        [Test]
+        public void DrawnReachIsTheTipsDistanceStraightAhead()
+        {
+            float shortBlade = SwingMath.DrawnReach(0.3f), longBlade = SwingMath.DrawnReach(1.5f);
+            Assert.Greater(longBlade, shortBlade);
+            // Held about 0.6 m out, the blade nearly straight ahead: reach is a little under hold + blade.
+            Assert.AreEqual(0.6f + 1.5f, longBlade, 0.1f);
+            Assert.AreEqual(SwingMath.DrawnReach(0f), new Vector3(0f, -0.12f, 0.6f).magnitude, 1e-3f);
+        }
+
         // ---- The swept blade ----
 
         static BladeFrame Arm(float yawDegrees, float hilt = 0.4f, float tip = 2f)

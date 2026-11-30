@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1
+
+- `Attacker.StretchToReach` (settable from code): off, only the blade as drawn hits, and the crosshair check on
+  charged swings reaches as far as the drawn blade does.
+- `SwingMath.DrawnReach(bladeEnd)` and `WeaponView.DrawnReach()`: how far a weapon's tip is from the eyes when swung
+  straight ahead, to set Reach from the model (tested).
+
 ## 0.12.0
 
 - Charged swings hit what is aimed at: as soon as a charged swing can hit, whatever takes damage on the crosshair

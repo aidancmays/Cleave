@@ -33,6 +33,14 @@ namespace Cleave
             start = bladeStart >= 0f ? Mathf.Min(bladeStart, end) : end * 0.25f;
         }
 
+        /// <summary>How far from the eyes its tip is when swung straight ahead (SwingMath.DrawnReach): the reach its
+        /// Melee Weapon should have when only the drawn blade hits.</summary>
+        public float DrawnReach()
+        {
+            BladeSpan(out _, out float end);
+            return SwingMath.DrawnReach(end * transform.lossyScale.y, weapon != null ? weapon.Arc : 90f);
+        }
+
         /// <summary>The blade in world space, hilt to tip, as it is drawn now.</summary>
         public void Blade(out Vector3 hilt, out Vector3 tip)
         {
