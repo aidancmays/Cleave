@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using GameplayTags;
+using Hindsight;
 using UnityEngine;
 
 namespace Cleave
@@ -112,6 +113,22 @@ namespace Cleave
                 Stopped = stopped,
                 Knockback = through > 0f ? 1f : 0f,
             };
+        }
+
+        /// <summary>
+        /// The guard a hit meets when the defender gets the benefit of the doubt over [<paramref name="since"/>,
+        /// <paramref name="now"/>] (from when it landed on the attacker's screen until it reached the defender):
+        /// Parrying if a parry was in force at any moment, else Up if the guard was up (or parrying) at any moment,
+        /// else <paramref name="current"/>.
+        /// </summary>
+        public static GuardPhase FavourDefender(History<GuardPhase> history, double since, double now, GuardPhase current)
+        {
+            if (history == null || history.Count == 0) return current;
+            if (current == GuardPhase.Parrying || history.AnyBetween(since, now, p => p == GuardPhase.Parrying))
+                return GuardPhase.Parrying;
+            if (current == GuardPhase.Up || history.AnyBetween(since, now, p => p == GuardPhase.Up))
+                return GuardPhase.Up;
+            return current;
         }
 
         /// <summary>0..1 how far an attack is through its swing and recovery together (1 = done).</summary>

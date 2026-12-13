@@ -23,5 +23,11 @@ namespace Cleave
         public float Charge;
         /// <summary>What kind of damage it is: the weapon's Quick or Charged Damage Type. Null = none set.</summary>
         public GameplayTag DamageType;
+        /// <summary>
+        /// When it landed on the swinger's screen, on the shared server timeline (Hindsight's NetClock.ViewTime: the
+        /// moment of other players the swinger was looking at). Lets the target's guard be judged at that moment.
+        /// NaN = unknown (judge it now).
+        /// </summary>
+        public double ViewTime;
     }
 }

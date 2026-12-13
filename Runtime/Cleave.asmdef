@@ -3,7 +3,8 @@
     "rootNamespace": "Cleave",
     "references": [
         "Unity.Netcode.Runtime",
-        "GameplayTags"
+        "GameplayTags",
+        "Hindsight"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

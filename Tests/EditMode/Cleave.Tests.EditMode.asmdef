@@ -4,6 +4,7 @@
     "references": [
         "Cleave",
         "GameplayTags",
+        "Hindsight",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],
