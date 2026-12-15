@@ -216,12 +216,38 @@ namespace Cleave.Tests
         }
 
         [Test]
-        public void ASpinHoldsTheBladeTrailingTheTurn()
+        public void ASpinSlashesInFromTheSideItTurnsAwayFrom()
         {
-            // An unmirrored spin turns right to left; its blade starts right of the middle so it crosses it early.
+            // An unmirrored spin turns right to left; its blade comes in from the right.
             Vector3 blade = SwingMath.Swing(SwingStyle.Spin, 0f, 110f, false).Position;
             Assert.Greater(blade.x, 0f);
             Assert.Less(SwingMath.Swing(SwingStyle.Spin, 0f, 110f, true).Position.x, 0f);
+        }
+
+        [Test]
+        public void ASpinTurnsOnlyOnceTheBladeIsInTheMiddle()
+        {
+            float start = SwingMath.WindUpProgress(1f);
+            float sharp = SwingMath.ChargedSharpness;
+            Assert.AreEqual(0f, SwingMath.SpinTurn(start, start, sharp));
+            Assert.AreEqual(0f, SwingMath.SpinTurn(start, 0f, sharp));
+            Assert.AreEqual(0f, SwingMath.SpinTurn(start, SwingMath.SpinHold, sharp), 1e-5f);
+            Assert.Greater(SwingMath.SpinTurn(start, SwingMath.SpinHold + 0.05f, sharp), 0f);
+            Assert.AreEqual(1f, SwingMath.SpinTurn(start, 1f, sharp), 1e-5f);
+            float last = 0f;
+            for (float s = start; s <= 1f; s += 0.05f)
+            {
+                float turn = SwingMath.SpinTurn(start, s, sharp);
+                Assert.GreaterOrEqual(turn, last - 1e-6f, "never turns back");
+                last = turn;
+            }
+
+            // In the middle of the view (straight ahead) when the turn starts, and held there through it.
+            WeaponPose middle = SwingMath.Swing(SwingStyle.Spin, SwingMath.SpinHold, 110f, false);
+            Assert.AreEqual(0f, middle.Position.x, 1e-4f);
+            WeaponPose turning = SwingMath.Swing(SwingStyle.Spin, 0.9f, 110f, false);
+            Assert.AreEqual(middle.Position, turning.Position);
+            Assert.AreEqual(1f, Quaternion.Dot(middle.Rotation, turning.Rotation), 1e-5f);
         }
 
         [Test]

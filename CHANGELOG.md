@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.15.0
+
+Bows (ranged weapons).
+
+- `RangedWeapon` (asset): draw time, Min Draw (letting go under it shoots nothing), damage, speed and knockback from
+  Min Draw to full draw, gravity scale, radius, max flight time, damage type, stamina for starting a draw and for holding
+  at full draw, aim sway that builds up when held past full draw, hold and drawn poses. `ShotFor(held)`, `DrawFor`,
+  `SwayFor`, `Fires`.
+- `BowView`: a bow's floating prefab (standing along +Y, shooting along +Z): its Ranged Weapon, the nock (pulled back
+  as it draws), the nocked arrow (shown while drawing), optional string line renderers, and the projectile model.
+- `Archer` (NetworkBehaviour, next to the Attacker): hold the attack to draw, let go to shoot. The owner runs the draw;
+  the server checks each shot (`ServerCanShoot`, origin, speed, rate) and flies it on every other machine. The
+  shooter's copy decides its hits (reported and checked against the shot's path, `Ballistics.DistanceToPath`), except
+  Hittables with ServerDecides, which the server's copy decides. Hits reach Hittables as MeleeHits (the Attacker as
+  attacker, no melee weapon) and are raised through `Impacts` on every machine. `ServerShot`, `ServerHitLanded`,
+  `ServerLanded` (where an arrow stopped in the world, stuck or loose), `DrawStarted`, `DrawEnded`, `Fired`,
+  `ShotStopped`, `DryFired`; `HasAmmo`, `CanStart`, `PayStamina`, `DamageMultiplier`, `WeaponDamageMultiplier`.
+- `Projectile`: one shot in the air on one machine, flown along its exact parabola and swept with sphere casts (Hurtbox
+  triggers count); stops where it hits and follows what it stuck in for a while.
+- `Ballistics` (tested): `PositionAt`, `VelocityAt`, `Step`, `FlatRange`, `Apex`, `DropAt`, `DistanceToPath`, `Sway`,
+  `Swayed`.
+
+## Unreleased
+
+- `Hurtbox`: marks a trigger collider as a hit zone of the Hittable above it, for zones that follow a posed body
+  (a monster leaning into a leap or lying on the ground) while its upright collider does the walking. Triggers don't
+  block anyone. `Hurtbox.Add(go, padding, layer)` fits a trigger box to a mesh. Swings cast a second time on the
+  Attacker's Hurtbox Mask (Ignore Raycast by default) and count triggers there only when they carry a Hurtbox.
+- Quick swings hit what is on the crosshair as the blade crosses the middle of the view (Attacker Aim Quick Swings At
+  Centre, on by default; within Reach, nothing solid in the way, once a swing), so a swing at what is aimed at no
+  longer slips past it. `SwingMath.CentreProgress(style)`.
+- The swing hit buffer holds 32 hits (was 16).
+
+- Ripostes: after a parry lands, an attack can start Blocker Riposte Delay (0.05 s) after the parry sound, cutting
+  the parry's window and recovery short; the guard drops for the swing. Holding block through it doesn't cancel the
+  riposte's wind-up; the guard comes back up once that swing ends. A missed parry still waits for Parry Recovery.
+  `Blocker.CanRiposte`.
+- The guard can come up as soon as a swing ends, during its recovery, before the next attack could start
+  (Blocker Guard During Recovery, on by default). The weapon eases from its recovery pose into the guard.
+
+- A spin no longer starts turning the player on release: the blade first slashes in to the middle of the view with
+  the player standing still, so it lands on what is aimed at, and only then does the turn start (over the rest of
+  the swing's time, easing out like the swing). The blade is then held in the middle of the view through the turn
+  (`SwingMath.SpinHold` 0.5, was 0.4). `SwingMath.SpinTurn(start, progress, sharpness)` (tested).
+
+## 0.14.0
+
+Defender-first guards (needs Hindsight 0.1.0).
+
+- `MeleeHit.ViewTime`: when the hit landed on the swinger's screen, on the shared timeline (Hindsight
+  `NetClock.ViewTime`). Every hit carries it: the owner sends it with its report, and the host stamps the hits it
+  decides itself.
+- `Blocker.Resolve(damage, share, point, from, hitTime)`: judges the guard over the time the hit was on its way. A
+  parry at any moment from the hit landing on the attacker's screen until it reaches the defender parries it; a
+  guard up at any moment blocks it (capped at Hindsight's rewind cap, 0.2 s). The old overload judges the guard as it
+  is now.
+- `Blocker.PhaseForHit(hitTime)` and `BlockMath.FavourDefender(history, since, now, current)` (tested). The owner
+  keeps a short history of guard phase changes.
+
+## 0.13.0
+
+- `Attacker.WeaponDamageMultiplier` (owner): multiplies swing damage on top of `DamageMultiplier`, for the held weapon's
+  own quality (material, blessing), kept apart from stat scaling.
+- `Attacker.DamageClaimLimit` (server, default 2): the cap on a reported hit, as a multiple of the weapon's strongest
+  swing. Was fixed at 2.
+- `Attacker.ServerLanded` (server): a swing struck a Hittable, after the hit was checked (wear the weapon down from
+  here).
+
 ## 0.12.1
 
 - `Attacker.StretchToReach` (settable from code): off, only the blade as drawn hits, and the crosshair check on
